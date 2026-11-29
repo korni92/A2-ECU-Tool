@@ -413,6 +413,9 @@ AUSGABE = [
     ("keine Antwort - neuer Verbindungsaufbau (Bootloader?) ...", "no response - reconnecting (bootloader?) ..."),
     ("Negative Antwort auf 0x{}: NRC 0x{} ({})", "Negative response to 0x{}: NRC 0x{} ({})"),
     ("Kein Sync-Byte 0x55 auf Adresse 0x{}", "No sync byte 0x55 on address 0x{}"),
+    ("Echo stimmt nicht: gesendet {}, empfangen {}. K-Line-Verbindung pruefen.",
+     "Echo does not match: sent {}, received {}. Check the K-Line connection."),
+    ("Port {} konnte nicht geoeffnet werden: {}", "Port {} could not be opened: {}"),
     ("KWP2000 nicht verfuegbar (laeuft der Motor?)", "KWP2000 not available (is the engine running?)"),
     # ------------------------------------------------------------------ OBD flashen / lesen
     ("Das Steuergeraet wird geloescht und neu beschrieben. Zuendung an, Motor aus, Batterie-Ladegeraet angeschlossen?",
@@ -589,4 +592,38 @@ AUSGABE = [
     ("fuer: {};  Abhilfe: {}", "for: {};  fix: {}"),
 ]
 
-EINTRAEGE = GUI + AUSGABE
+UMGEBUNG = [
+    ("installiert", "installed"), ("nicht installiert", "not installed"), ("alles", "everything"),
+    ("K-Line (OBD) und Bootmode", "K-Line (OBD) and boot mode"),
+    ("nur fuer die grafische Oberflaeche", "graphical interface only"),
+    ("vorhanden", "present"), ("eingebaut", "built in"), ("fehlt im Programmordner", "missing in the program folder"),
+    ("K-Line-Transport, MED7 OBD-Lesen", "K-Line transport, MED7 OBD reading"),
+    ("Bootmode-Aufruf, Diagnose", "boot mode call, diagnostics"),
+    ("aus dem Repository wiederherstellen", "restore from the repository"),
+    ("nicht gefunden", "not found"), ("MED7 Bootmode lesen/schreiben", "MED7 boot mode read/write"),
+    ("FX00Bx_Driver.bin vorhanden", "FX00Bx_Driver.bin present"),
+    ("Drivers/FX00Bx_Driver.bin fehlt", "Drivers/FX00Bx_Driver.bin missing"),
+    ("MED7 Bootmode schreiben", "MED7 boot mode writing"),
+    ("C167BootTool vollstaendig klonen", "clone C167BootTool completely"),
+    ("MED7/ME7-Pruefsummen pruefen (immer) und auf Wunsch korrigieren",
+     "check MED7/ME7 checksums (always) and fix on request"),
+    ("nicht installiert - nicht noetig", "not installed - not needed"),
+    ("nur zweite Meinung zu me7checksum.py", "second opinion to me7checksum.py only"),
+    ("optional: ME7Sum bauen und in den PATH legen", "optional: build ME7Sum and put it in the PATH"),
+    ("kein USB-Seriell-Adapter gefunden", "no USB serial adapter found"),
+    ("K-Line / KKL-Kabel", "K-Line / KKL cable"), ("KKL-Kabel einstecken", "plug in the KKL cable"),
+    ("Mitglied", "member"), ("nicht Mitglied", "not a member"),
+    ("Zugriff auf /dev/ttyUSB*", "access to /dev/ttyUSB*"),
+    ("sudo usermod -aG dialout $USER, danach neu anmelden", "sudo usermod -aG dialout $USER, then log in again"),
+    ("Timing beim Slow Init", "timing during slow init"),
+    ("K-Line-Timing unter Windows", "K-Line timing on Windows"),
+    ("Python 3.11 oder neuer (genaue Wartezeiten)", "Python 3.11 or newer (accurate waits)"),
+    ("Python von python.org installieren (Tcl/Tk anhaken)", "install Python from python.org (tick Tcl/Tk)"),
+    ("Python 3.8 oder neuer installieren", "install Python 3.8 or newer"),
+    ("Serieller Port", "Serial port"), ("Gruppe dialout", "group dialout"), ("Flash-Treiber", "Flash driver"),
+    ("Geraete-Manager -> {} -> Anschlusseinstellungen -> Erweitert -> Wartezeit (Latency Timer) = 1 ms",
+     "Device Manager -> {} -> Port Settings -> Advanced -> Latency Timer = 1 ms"),
+    ("fehlt", "missing"), ("warn", "warn"), ("info", "info"),
+]
+
+EINTRAEGE = GUI + AUSGABE + UMGEBUNG

@@ -1,0 +1,27 @@
+First release of the A2 ECU Tool as a **single file** for Windows and Linux – no Python or installation needed,
+boot mode tool (ME7BootTool, GPL-3.0) included.
+
+**Download:** `A2-ECU-Tool.exe` (Windows 10/11) or `A2-ECU-Tool-linux` (x86-64, glibc 2.35+, e.g. Ubuntu 22.04,
+Debian 12, Mint 21). Verify with `SHA256SUMS.txt`. Getting started: [README](https://github.com/korni92/A2-ECU-Tool#readme),
+step by step: [User guide](https://github.com/korni92/A2-ECU-Tool/blob/main/docs/USER_GUIDE.md).
+
+### What works
+- **Bosch MED7.5.11 (A2 1.6 FSI BAD)** – proven on a test ECU:
+  - read flash via OBD (optionally finalize afterwards to clear the bootloader login flag)
+  - flash via OBD as SGO (safe ≈ 25 min / fast ≈ 17 min), finalizing like an official tester
+  - expert: complete BIN via OBD, *changes only* (sector compare, 1–2 min for a small change) or *everything*,
+    checksum check before login, fix or flash without fixing, ident kept from the ECU
+  - boot mode: read/write complete flash, read/write EEPROM incl. setting the flash status counters
+  - identification with flash status, read/clear fault memory, read EEPROM via OBD
+- **Magneti Marelli 4MV (A2 1.4 BBY)** – read and flash via OBD implemented from the disassembled bootloader;
+  **hardware tests pending**.
+- Workshop safety net: read-only originals, reproducible versions, checksums always checked and never silently
+  fixed, dry run against a simulated ECU, no write without a way back, full logs.
+- Interface and output in English and German.
+
+### Known limitations
+- Windows support is new – please report K-Line problems with *Connection → log every byte (-v)* output.
+- Set the FTDI latency timer to 1 ms on Windows (see README).
+- Experimental `obd lesen --via23` (reading via med7diag directly) does not work on Windows.
+
+⚠️ This software writes to engine control units. Use a bench ECU first and keep a complete backup.

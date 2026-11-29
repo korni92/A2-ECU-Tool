@@ -9,7 +9,9 @@ import shutil
 import sys
 from dataclasses import dataclass
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+from a2ecu import pfade
+
+HERE = pfade.QUELLE
 
 
 @dataclass
@@ -47,11 +49,11 @@ def serial_ports():
 
 
 def find_boottool(cwd=None):
-    for base in filter(None, (cwd, os.getcwd(), HERE)):
-        p = os.path.join(base, "C167BootTool", "ME7BootTool.py")
+    if cwd:
+        p = os.path.join(cwd, "C167BootTool", "ME7BootTool.py")
         if os.path.exists(p):
             return p
-    return None
+    return pfade.boottool_suchen()
 
 
 def pruefen(cwd=None):
@@ -68,20 +70,23 @@ def pruefen(cwd=None):
                      "Python von python.org installieren (Tcl/Tk anhaken)" if os.name == "nt"
                      else "sudo apt install python3-tk"))
     for fn, zweck in (("med7diag.py", "K-Line-Transport, MED7 OBD-Lesen"), ("med7toolbox.py", "Bootmode-Aufruf, Diagnose")):
-        ok = os.path.exists(os.path.join(HERE, fn))
-        pkt.append(Punkt(fn, "ok" if ok else "fehlt", "vorhanden" if ok else "fehlt im Programmordner", zweck,
+        ok = pfade.FROZEN or os.path.exists(os.path.join(HERE, fn))
+        pkt.append(Punkt(fn, "ok" if ok else "fehlt", ("eingebaut" if pfade.FROZEN else "vorhanden") if ok
+                         else "fehlt im Programmordner", zweck,
                          "aus dem Repository wiederherstellen"))
     bt = find_boottool(cwd)
     pkt.append(Punkt("ME7BootTool", "ok" if bt else "warn", bt or "nicht gefunden",
                      "MED7 Bootmode lesen/schreiben",
                      "git clone https://github.com/EcuProg7/C167BootTool.git (im Programmordner)"))
     if bt:
-        drv = os.path.join(os.path.dirname(bt), "Drivers", "FX00Bx_Driver.bin")
+        # ME7BootTool nimmt in der Einzeldatei die Treiber aus dem Bundle-Stamm (sys._MEIPASS)
+        drv = os.path.join(pfade.BUNDLE if pfade.FROZEN else os.path.dirname(bt), "Drivers", "FX00Bx_Driver.bin")
         pkt.append(Punkt("Flash-Treiber", "ok" if os.path.exists(drv) else "fehlt",
                          "FX00Bx_Driver.bin vorhanden" if os.path.exists(drv) else "Drivers/FX00Bx_Driver.bin fehlt",
                          "MED7 Bootmode schreiben", "C167BootTool vollstaendig klonen"))
-    cs = os.path.exists(os.path.join(HERE, "me7checksum.py"))
-    pkt.append(Punkt("me7checksum.py", "ok" if cs else "fehlt", "vorhanden" if cs else "fehlt im Programmordner",
+    cs = pfade.FROZEN or os.path.exists(os.path.join(HERE, "me7checksum.py"))
+    pkt.append(Punkt("me7checksum.py", "ok" if cs else "fehlt", ("eingebaut" if pfade.FROZEN else "vorhanden") if cs
+                     else "fehlt im Programmordner",
                      "MED7/ME7-Pruefsummen pruefen (immer) und auf Wunsch korrigieren",
                      "aus dem Repository wiederherstellen"))
     m7 = shutil.which("ME7Sum") or shutil.which("me7sum")

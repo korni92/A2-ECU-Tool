@@ -1,0 +1,167 @@
+# User guide
+
+Step by step through the common jobs with the graphical interface. Button names are those of the English
+interface (language selector at the top right). The command line equivalent is given where useful.
+
+- [1. First start](#1-first-start)
+- [2. Identification and fault memory](#2-identification-and-fault-memory)
+- [3. Complete backup](#3-complete-backup)
+- [4. Change something and flash it (workshop path)](#4-change-something-and-flash-it-workshop-path)
+- [5. Restore the original](#5-restore-the-original)
+- [6. Expert: complete BIN via OBD](#6-expert-complete-bin-via-obd)
+- [7. Boot mode: write flash or EEPROM](#7-boot-mode-write-flash-or-eeprom)
+- [8. Flash status explained (MED7)](#8-flash-status-explained-med7)
+- [9. Troubleshooting](#9-troubleshooting)
+- [10. Files and folders](#10-files-and-folders)
+
+---
+
+## 1. First start
+
+1. Start `A2-ECU-Tool.exe` (Windows) or `A2-ECU-Tool-linux` (Linux).
+2. Plug in the KKL cable. Choose it under **Port** (`COM3`, `/dev/ttyUSB0`, …). **Rescan** if it is missing.
+3. Click **Environment ...**. Everything needed should be *ok*. On Windows check *FTDI latency* – it must be 1 ms
+   (see the [README](../README.md#download-and-start)).
+4. **New ...** → name (letters, digits, `_ . -`), profile:
+   - `med7` – Bosch MED7.5.11, A2 1.6 FSI (BAD)
+   - `4mv` – Magneti Marelli 4MV, A2 1.4 (BBY)
+
+   One entry per physical ECU. Its folder `werkstatt/<name>/` keeps everything about this unit.
+
+The status lines below the toolbar tell you what is possible right now and why a button is disabled
+(e.g. *no port selected*, *NO way back*).
+
+## 2. Identification and fault memory
+
+Tab **Diagnostics** – ignition on. These use the normal diagnostic session: no bootloader login, no counters.
+
+- **Identification**: part number and software version (e.g. `036906013F  4628 | MED7.5.11`), Bosch hardware
+  and software number and, for MED7, the [flash status](#8-flash-status-explained-med7).
+- **Read fault memory** / **Clear fault memory ...** (shows the entries before and after; faults that come back
+  immediately are currently present).
+- **Read EEPROM (OBD)** (MED7): reads the EEPROM mirror without login. Pages the ECU refuses are filled from its RAM
+  copy when their checksum is valid. Complete and authoritative is only the boot mode read.
+
+## 3. Complete backup
+
+Do this **before anything else**. A backup is the flash **and** the EEPROM.
+
+**MED7 – best: boot mode** (ECU opened, see [Hardware](../README.md#hardware)):
+1. Tab **Read / Back up** → *In boot mode*: **Read flash**, then **Read EEPROM** (same boot mode session).
+2. Both are imported as originals (`o1`, `o2`, …) with checksum check. The flash original is your **way back**.
+
+**MED7 – via OBD (no opening):**
+1. **Read flash** under *Via OBD* (≈ 17 min). Reading logs into the bootloader: EEPROM 0x1E8 bit 7 gets set and the
+   login counter goes up. Tick **then finalize: clear bit 7** to finalize afterwards (completed programmings +1).
+2. **Read EEPROM (OBD)** in *Diagnostics* for the EEPROM (may miss pages, see above).
+
+**4MV:** **Read flash** via OBD. The EEPROM (95080) can currently only be read with a clip/programmer – import it
+with **Import ...** as an EEPROM original.
+
+Keep a copy of the files from `werkstatt/<name>/original/` somewhere safe – but never upload them.
+
+## 4. Change something and flash it (workshop path)
+
+Tab **Versions & Flashing (OBD)**. Everything here goes as an SGO (the format of official update files); the
+boot area is never touched.
+
+1. **New version ...**
+   - *Base*: the flash original (`o1`) or an existing version.
+   - *Changes*: address and bytes in hex, e.g. `0x810B7C` = `34 36 39 39`.
+   - Or *take over a range from another image/SGO*, or a *complete file*.
+   - Checksums are checked and shown but **not changed**.
+2. If the checksum is wrong: select the version → **Fix checksum ...** → creates a new version (`..._ks`).
+3. Select the version → **Build SGO**.
+4. **Dry run** – the whole procedure against a simulated ECU. Must end with *memory = version: True*.
+5. Ignition on, engine off, charger on → **Flash selected version ...**, type `FLASHEN`.
+   - *Mode*: `sicher` (safe, 128 bytes per block, ≈ 25 min) or `schnell` (fast, 250 bytes, ≈ 17 min). Both proven.
+   - *read back afterwards*: optional check, costs another bootloader login.
+6. When it says *Flashing completed*: ignition off, wait 10 s, ignition on → **Identification**.
+   Flags should be `0x00` and *completed programmings* one higher.
+
+A finished SGO file can be flashed directly with **Flash SGO file ...**.
+
+## 5. Restore the original
+
+**Restore original ...** builds (if needed) the SGO of the imported original and flashes it like any version.
+If a flash was interrupted after erasing, the ECU stays in its bootloader and still answers on OBD – just flash
+again or restore the original. Only if the bootloader itself is gone (expert chip erase) boot mode is needed.
+
+## 6. Expert: complete BIN via OBD
+
+Tab **Expert** → **BIN via OBD ...** (MED7). For tuning files and other complete 1 MB images.
+
+- **Ident area** 0x818000–0x81818F (serial number/ident of this ECU): the bootloader always restores it from its
+  backup. By default the tool reads it from the ECU in the same login, or takes it from the original dump.
+- **Writing**:
+  - *changes only* (default): every 64 KB sector is first compared in the ECU; only different sectors are erased and
+    written. A small change takes 1–2 minutes.
+  - *write everything*: force full write (≈ 25 min).
+  - *finalize even if nothing was written*: clears bit 7 when all sectors were equal.
+- **Checksum** (multipoint and ROMSYS):
+  - *abort* (default): checked **before** the login – a wrong file never touches the ECU.
+  - *fix*: the tool corrects the checksums.
+  - *flash without fixing*: your responsibility; the application may not start (the ECU then stays in the
+    bootloader and can be flashed again).
+- **Expert+: overwrite ident** – chip erase, then everything including bootloader and ident from the BIN. If the
+  connection breaks afterwards, **only boot mode** can recover the ECU.
+
+**Dry run** first, then **Flash ...** and type `EXPERTE` (`CHIPERASE` for Expert+). Every BIN is stored as a
+version before anything is erased.
+
+## 7. Boot mode: write flash or EEPROM
+
+Tab **Expert** → *Write in boot mode* (MED7, ECU opened, boot mode entered as described in the
+[README](../README.md#hardware)). Several actions can follow each other without restarting.
+
+- **Write selected version ...** / **Write BIN file ...**: erases and writes the complete flash including the boot
+  area, then reads it back and compares. A changed boot area needs the extra word `BOOTLOADER`.
+- **Write EEPROM ...**:
+  - *Change flash status*: set flags, logins and/or programmings (empty = unchanged). The EEPROM is read first and
+    stored as backup; only these bytes and their page checksums change (both copies, page 30 and 31).
+  - *Complete EEPROM file*: e.g. restore a backup.
+  - Type `EEPROM`. Afterwards it is read back and compared byte by byte.
+
+## 8. Flash status explained (MED7)
+
+*Identification* → `Flash status (raw) [00 06 04 00]`:
+
+| Byte | Meaning |
+|---|---|
+| 1 – flags (0x1E8) | `00` = everything finalized. Bit 7 (`0x80`) = bootloader login since the last completed programming. `0x01` erase not completed, `0x04` programming not completed, `0x02` checksum wrong during programming. |
+| 2 – logins (0x1E9) | number of bootloader logins (reading, flashing) |
+| 3 – programmings (0x1EA) | number of completed programmings |
+| 4 | reasons that would block the programming session |
+
+The bootloader finalizes a programming after the third successful check result in a row: it verifies the
+ROMSYS checksum, then sets the flags to `00` and counts the programming. The tool does this at the end of every
+flash, prevents it in the middle of a run, and can force it after a read.
+
+## 9. Troubleshooting
+
+| Problem | What to check |
+|---|---|
+| *No sync byte 0x55 on address …* | Ignition on? Cable on the right port? FTDI latency 1 ms? Try **Connection → KWP header with addresses** only if a bootloader asks for it. |
+| *Echo does not match* | K-Line wiring/cable, another program using the port. |
+| Login rejected / programming session blocked | Engine running? Look at the 4th flash status byte. |
+| Flash aborted during erase/write | Don't panic: the bootloader is intact. Flash again or **Restore original ...**. The log is in `protokoll/`. |
+| Checksum wrong before flashing | Use **Fix checksum ...** (workshop path) or *fix* (expert BIN). |
+| After flashing the ECU stays in the bootloader, flags `0x80` | The ROMSYS check failed at finalizing – wrong checksum in the file. Flash a correct file or the original. |
+| Environment shows something missing | The single-file release has everything built in; from source install `pyserial`/`tkinter` and clone C167BootTool. |
+
+For a K-Line problem, tick **Connection → log every byte (-v)** and keep the output.
+
+## 10. Files and folders
+
+```
+A2-ECU-Tool(.exe)
+werkstatt/
+  <ECU name>/
+    geraet.json            profile, originals, what is in the ECU
+    original/              imported dumps, SGOs, EEPROMs (read-only, SHA-256)
+    staende/<nr>_<name>/   versions: stand.json (base + changes), image.bin, SGO
+    protokoll/             every request/response (*.jsonl), reads, backups, verlauf.jsonl
+~/.a2ecu.json              language setting
+```
+
+To move to another computer, copy the program and the `werkstatt` folder.

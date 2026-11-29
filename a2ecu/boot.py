@@ -11,20 +11,18 @@ import re
 import subprocess
 import sys
 
-HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-TOOLBOX = os.path.join(HERE, "med7toolbox.py")
+from a2ecu import pfade
 
 
 def _cmd(port, tool, baud, args):
-    return [sys.executable, TOOLBOX, "--me7boottool", "--port", port, "--tool", tool, str(baud)] + args
+    return pfade.selbst("med7toolbox", "--me7boottool", "--port", port, "--tool", tool, str(baud), *args)
 
 
 def find_tool(path="C167BootTool/ME7BootTool.py"):
-    for base in (os.getcwd(), HERE):
-        p = os.path.join(base, path)
-        if os.path.exists(p):
-            return p
-    return path if os.path.exists(path) else None
+    """Eigener Pfad, sonst C167BootTool neben dem Programm/im Arbeitsordner, sonst mitgeliefert."""
+    if path and path != "C167BootTool/ME7BootTool.py" and os.path.exists(path):
+        return path
+    return pfade.boottool_suchen()
 
 
 def read_flash(port, tool, baud, size, out_path, auto_answer=True):
