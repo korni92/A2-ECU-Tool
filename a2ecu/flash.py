@@ -226,15 +226,16 @@ class VagFlasher:
             raise FlashAbort(f"Pruefung fehlgeschlagen: {r.hex(' ')}")
         self._c5_ergebnis(True, (start, end, cs))
 
-    def vergleichen(self, start, end, cs):
+    def vergleichen(self, start, end, cs, zweck="vergleich"):
         """Steht im Steuergeraet schon genau das? (31 C5 mit der Summe der Datei, ohne zu loeschen).
         True = gleich, False = verschieden (Bootloader: 7F 33 77)."""
         try:
             self.check(start, end, cs)
+            self.log("info", what=zweck, start=f"0x{start:06X}", ergebnis="gleich")
             return True
         except Exception as e:
             if _nrc_of(e) == 0x77:
-                self.log("info", what="vergleich", start=f"0x{start:06X}", ergebnis="verschieden")
+                self.log("info", what=zweck, start=f"0x{start:06X}", ergebnis="verschieden")
                 return False
             raise
 
@@ -255,7 +256,7 @@ class VagFlasher:
         o = s0 - b.start
         cs = zlib.crc32(self._sgo_ref.plain(b)[o:o + 2]) & 0xFFFF
         self.status("  Zwischenabschluss verhindern (absichtlich falsche Pruefung ueber 2 Byte)")
-        if self.vergleichen(s0, s0 + 1, cs ^ 0xA5A5):
+        if self.vergleichen(s0, s0 + 1, cs ^ 0xA5A5, zweck="zaehler-reset (absichtlich falsch)"):
             self.log("info", what="zaehler", text="unerwartet gleich")
         self.log("info", what="zaehler", ctr=self.c5_ctr)
 
