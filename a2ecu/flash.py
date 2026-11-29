@@ -65,10 +65,21 @@ class VagFlasher:
         self.c5_ok = 0               # erfolgreiche 33-C5-Abfragen in dieser Sitzung
         self.upload_done = False     # nach 0x35 laesst der MED7-Bootloader den Abschluss aus
         self.abschluss = True
+        self.plan = None             # fortschritt.Plan: Schritte und Gesamtfortschritt
+        self._step = -1
         self.log = log or Logger()
         self.status = status
         self.poll_timeout = poll_timeout
         self.erase_sent = False      # ab hier ist der Inhalt im Steuergeraet nicht mehr sicher
+
+    def _next(self):
+        if self.plan is not None:
+            self._step += 1
+            self.plan.start(self._step)
+
+    def _part(self, frac):
+        if self.plan is not None:
+            self.plan.part(frac)
 
     # -------------------------------------------------------------- Grundlagen
     def req(self, data, timeout=2.0, what=""):
@@ -166,6 +177,7 @@ class VagFlasher:
             if r[:1] != b"\x76":
                 raise FlashAbort(f"TransferData bei {off}: Antwort {r.hex(' ')}")
             off += len(part)
+            self._part(off / len(stream))
             if progress:
                 progress(off, len(stream))
         r = self.req([0x37], timeout=5.0, what="transferexit")
@@ -193,6 +205,7 @@ class VagFlasher:
             self.log("info", what="abschluss", text="nach Upload in derselben Sitzung nicht moeglich")
             return 0
         extra = (-self.c5_ok) % n
+        self._next()
         self.status(f"Abschluss ({extra} weitere Ergebnisabfrage{'n' if extra != 1 else ''} 33 C5) ...")
         for _ in range(extra):
             r = self.poll([0x33, 0xC5], "abschluss", [0x73, 0xC5], first_delay=0)
@@ -214,6 +227,7 @@ class VagFlasher:
             if r[:1] != b"\x76" or len(r) < 2:
                 raise FlashAbort(f"Upload bei {len(out)}: Antwort {r.hex(' ')}")
             out += r[1:]
+            self._part(min(len(out), size) / size)
             if progress:
                 progress(min(len(out), size), size)
         try:
@@ -234,20 +248,34 @@ class VagFlasher:
             if blocks is not None and b.start not in blocks:
                 continue
             self.check_range(b.erase[0], b.erase[1])
+        self._next()
         self.programming_session()
+        self._next()
         self.login(sgo.sa2)
         for b in sgo.blocks:
             if blocks is not None and b.start not in blocks:
                 continue
+            self._next()
             self.erase(b.erase[0], b.erase[1], fingerprint)
-            self.download(b.start, b.fmt, b.size, b.stream, progress)
+            self._next()
+            self.download(b.start, b.fmt, b.size, b.stream, None if self.plan else progress)
+            self._next()
             self.check(b.check[0], b.check[1], b.checksum)
         self.finish()
+        self._next()
         self.end()
+        if self.plan is not None:
+            self.plan.finish(True, "Flashen abgeschlossen")
 
     def read_flash(self, sa2_script, addr, size, progress=None):
+        self._next()
         self.programming_session()
+        self._next()
         self.login(sa2_script)
-        data = self.upload(addr, size, progress)
+        self._next()
+        data = self.upload(addr, size, None if self.plan else progress)
+        self._next()
         self.end()
+        if self.plan is not None:
+            self.plan.finish(True, "Lesen abgeschlossen")
         return data

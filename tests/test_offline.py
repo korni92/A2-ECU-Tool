@@ -177,6 +177,74 @@ class TestMed7Bootloader(unittest.TestCase):
         self.assertEqual(self.ecu.request(bytes([0x34, 0x82, 0, 0, 0x11, 0x0E, 0, 0])), b"\x74\xfb")
 
 
+class TestDiagUndFortschritt(unittest.TestCase):
+    def test_flash_status_text(self):
+        import a2tool
+        t = a2tool.flash_status_text(bytes([0x80, 0x07, 0x01, 0x00]))
+        self.assertIn("Logins im Bootloader 7", t[0])
+        self.assertTrue(any("Bit 7" in x for x in t))
+        self.assertIn("kein Flag", a2tool.flash_status_text(bytes([0, 8, 2, 0]))[1])
+
+    def test_diag_ablauf(self):
+        import io
+        import contextlib
+        import a2tool
+        from a2ecu import kline
+
+        class FakeKwp:
+            cleared = False
+
+            def read_ident(self, opt):
+                return bytes([0x80, 7, 1, 0]) if opt == 0x9C else b"036906013F  4628"
+
+            def read_dtcs(self):
+                return [] if self.cleared else [(0x0600, 0x64)]
+
+            def clear_dtcs(self):
+                self.cleared = True
+
+        class FakeConn:
+            def __init__(self, *a, **k):
+                self.kwp, self.how = FakeKwp(), "Test"
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *e):
+                pass
+
+        old = kline.Connection
+        kline.Connection = FakeConn
+        try:
+            with tempfile.TemporaryDirectory() as root:
+                a2tool.ROOT = root
+                werkstatt.Geraet.anlegen(root, "t", "med7")
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    a2tool.main(["diag", "ident", "t", "--port", "x"])
+                    a2tool.main(["diag", "loeschen", "t", "--port", "x", "--ja"])
+                out = buf.getvalue()
+        finally:
+            kline.Connection = old
+        self.assertIn("036906013F", out)
+        self.assertIn("Flash-Status: Flags 0x80", out)
+        self.assertIn("Fehlerspeicher geloescht", out)
+        self.assertIn("Keine Fehler gespeichert", out)
+
+    def test_plan_gewichte(self):
+        from a2ecu import fortschritt
+        zeilen = []
+        p = fortschritt.Plan([("a", 1), ("b", 3)], out=lambda s, end="\n": zeilen.append(s))
+        p.show()
+        p.start(0)
+        p.start(1)
+        p.part(0.5)
+        self.assertAlmostEqual(p.overall(), (1 + 1.5) / 4)
+        p.finish(True, "x")
+        self.assertIn("  [Plan 2/2] b", zeilen)
+        self.assertTrue(any(z.startswith("  [Fertig]") for z in zeilen))
+
+
 DATEN = os.environ.get("A2ECU_TESTDATEN")
 
 

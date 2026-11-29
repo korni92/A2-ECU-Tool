@@ -369,7 +369,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("A2 ECU Tool")
-        self.geometry("1200x760")
+        self.geometry("1200x860")
         self.proc = None
         self.q = queue.Queue()
         self.g = None
@@ -441,6 +441,15 @@ class App(tk.Tk):
         self.b_bfile = ttk.Button(boot, text="BIN-Datei ...", command=self.boot_write_file)
         for b in (self.b_bread, self.b_bwrite, self.b_bfile):
             b.pack(side="left", padx=2)
+        af2 = ttk.Frame(self, padding=(6, 4, 6, 0))
+        af2.pack(fill="x")
+        dg = ttk.LabelFrame(af2, text="Diagnose (K-Line, normale Sitzung: kein Login, kein Zaehler)", padding=4)
+        dg.pack(side="left")
+        self.b_ident = ttk.Button(dg, text="Identifikation", command=lambda: self.diag("ident"))
+        self.b_dtc = ttk.Button(dg, text="Fehlerspeicher lesen", command=lambda: self.diag("fehler"))
+        self.b_clr = ttk.Button(dg, text="Fehlerspeicher loeschen ...", command=self.diag_clear)
+        for b in (self.b_ident, self.b_dtc, self.b_clr):
+            b.pack(side="left", padx=2)
 
         pw = ttk.PanedWindow(self, orient="vertical")
         pw.pack(fill="both", expand=True, padx=6, pady=6)
@@ -487,11 +496,24 @@ class App(tk.Tk):
         self.b_stop = ttk.Button(lt, text="Abbrechen", command=self.stop, state="disabled")
         self.b_stop.pack(side="right")
         ttk.Button(lt, text="Leeren", command=lambda: self.out.delete("1.0", "end")).pack(side="right", padx=4)
-        self.out = tk.Text(lower, height=12, font=("Monospace", 9), wrap="none")
-        ys = ttk.Scrollbar(lower, orient="vertical", command=self.out.yview)
+        pf = ttk.Frame(lower)
+        pf.pack(fill="x", pady=(2, 2))
+        self.pbar = ttk.Progressbar(pf, orient="horizontal", mode="determinate", maximum=100)
+        self.pbar.pack(side="left", fill="x", expand=True)
+        self.plabel = ttk.Label(pf, text="", width=58, anchor="w")
+        self.plabel.pack(side="left", padx=6)
+        body = ttk.Frame(lower)
+        body.pack(fill="both", expand=True)
+        self.plist = tk.Listbox(body, width=48, height=10, font=("Monospace", 9), activestyle="none")
+        self.plist.pack(side="left", fill="y", padx=(0, 4))
+        self.out = tk.Text(body, height=12, font=("Monospace", 9), wrap="none")
+        ys = ttk.Scrollbar(body, orient="vertical", command=self.out.yview)
         self.out.configure(yscrollcommand=ys.set)
         ys.pack(side="right", fill="y")
         self.out.pack(fill="both", expand=True)
+        self.plan_n = 0
+        self.plan_cur = 0
+        self.plan_gesamt = False
         self.out.tag_configure("err", foreground="red")
         self.out.tag_configure("ok", foreground="green")
         self.out.tag_configure("warn", foreground="#b36b00")
@@ -609,6 +631,8 @@ class App(tk.Tk):
             reasons.append("Flashen gesperrt: kein Original-Flash als Rueckweg")
         boot_ok = bool(g and p.bootmode and hw and self.env_ok("ME7BootTool"))
         st(self.b_bread, boot_ok, None)
+        for b in (self.b_ident, self.b_dtc, self.b_clr):
+            st(b, g and hw, None)
         st(self.b_bwrite, boot_ok and len(sel) == 1 and rw_ok, None)
         st(self.b_bfile, boot_ok and rw_ok, None)
         if g and p.bootmode and not self.env_ok("ME7BootTool"):
@@ -626,6 +650,11 @@ class App(tk.Tk):
             messagebox.showwarning("Laeuft noch", "Es laeuft bereits eine Aktion.", parent=self)
             return
         cmd = [sys.executable, "-u", A2TOOL] + args
+        self.plist.delete(0, "end")
+        self.pbar["value"] = 0
+        self.plabel.config(text="")
+        self.plan_n = self.plan_cur = 0
+        self.plan_gesamt = False
         self.log("$ a2tool " + " ".join(args), "cmd")
         env = dict(os.environ, A2ECU_WERKSTATT=ROOT, PYTHONUNBUFFERED="1")
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -658,6 +687,8 @@ class App(tk.Tk):
         try:
             while True:
                 kind, val = self.q.get_nowait()
+                if kind in ("line", "cr"):
+                    self._progress(val)
                 if kind == "line":
                     if self.out.tag_ranges("cr"):
                         self.out.delete("cr.first", "cr.last")
@@ -672,6 +703,8 @@ class App(tk.Tk):
                     self.out.see("end")
                 elif kind == "done":
                     self.log(f"[Ende, Rueckgabe {val}]", "ok" if val == 0 else "err")
+                    if self.plan_n and val != 0 and self.plan_cur:
+                        self._mark(self.plan_cur, "\u2717")
                     self.proc = None
                     cb, self.on_done = self.on_done, None
                     self.load_device()
@@ -680,6 +713,65 @@ class App(tk.Tk):
         except queue.Empty:
             pass
         self.after(100, self._pump)
+
+    # ------------------------------------------------------------------ Fortschritt
+    def _mark(self, i, sym):
+        if 1 <= i <= self.plist.size():
+            t = self.plist.get(i - 1)
+            self.plist.delete(i - 1)
+            self.plist.insert(i - 1, f"{sym} {t[2:]}")
+            color = {"\u2713": "green", "\u25b6": "blue", "\u2717": "red"}.get(sym, "black")
+            self.plist.itemconfig(i - 1, foreground=color)
+            if sym == "\u25b6":
+                self.plist.see(i - 1)
+
+    def _progress(self, line):
+        m = re.search(r"\[Plan (\d+)/(\d+)\] (.*)", line)
+        if m:
+            i, n = int(m.group(1)), int(m.group(2))
+            if i == 1:
+                self.plist.delete(0, "end")
+                self.pbar["value"] = 0
+                self.plan_cur, self.plan_gesamt = 0, False
+            self.plan_n = n
+            self.plist.insert("end", f"  {i:2d}/{n} {m.group(3)}")
+            return
+        m = re.search(r"\[Schritt (\d+)/(\d+)\] (.*)", line)
+        if m:
+            i, n = int(m.group(1)), int(m.group(2))
+            for k in range(1, i):
+                if not self.plist.get(k - 1).startswith("\u2713"):
+                    self._mark(k, "\u2713")
+            self._mark(i, "\u25b6")
+            self.plan_cur, self.plan_n = i, n
+            self.plabel.config(text=f"Schritt {i}/{n}: {m.group(3)}"[:80])
+            if not self.plan_gesamt:
+                self.pbar["value"] = 100 * (i - 1) / n
+            return
+        m = re.search(r"\[(Fertig|Abbruch)\] ?(.*)", line)
+        if m:
+            if m.group(1) == "Fertig":
+                for k in range(1, self.plist.size() + 1):
+                    self._mark(k, "\u2713")
+                self.pbar["value"] = 100
+                self.plabel.config(text=f"Fertig: {m.group(2)}"[:80])
+            else:
+                self._mark(self.plan_cur, "\u2717")
+                self.plabel.config(text=f"Abbruch: {m.group(2)}"[:80])
+            return
+        m = re.search(r"Gesamt\s+(\d+) %", line)
+        if m:
+            self.plan_gesamt = True
+            self.pbar["value"] = int(m.group(1))
+            rest = re.search(r"noch ca\.\s*([\d.]+) min", line)
+            if rest and self.plan_cur:
+                base = self.plabel.cget("text").split("  (")[0]
+                self.plabel.config(text=f"{base}  (noch ca. {rest.group(1)} min)"[:90])
+            return
+        m = re.search(r"\(?\s*(\d{1,3})\s?%", line)
+        if m and self.plan_n and not self.plan_gesamt and self.plan_cur:
+            pct = min(int(m.group(1)), 100)
+            self.pbar["value"] = 100 * (self.plan_cur - 1 + pct / 100) / self.plan_n
 
     def stop(self):
         if self.proc and messagebox.askyesno(
@@ -816,6 +908,15 @@ class App(tk.Tk):
             if self.pruefen.get():
                 args.append("--pruefen")
             self.run(args + gates + self.conn_args(), stdin_text="FLASHEN\n")
+
+    def diag(self, aktion):
+        self.run(["diag", aktion, self.g.name] + self.conn_args())
+
+    def diag_clear(self):
+        if messagebox.askyesno("Fehlerspeicher loeschen",
+                               "Fehlerspeicher wirklich loeschen?\nDie Eintraege werden vorher angezeigt und "
+                               "stehen danach im Ausgabefenster.", parent=self):
+            self.run(["diag", "loeschen", self.g.name, "--ja"] + self.conn_args())
 
     def obd_flash_file(self):
         path = filedialog.askopenfilename(parent=self, title="SGO-Datei flashen",
