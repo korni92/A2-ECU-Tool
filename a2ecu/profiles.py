@@ -32,6 +32,8 @@ class Profile:
     fast_chunk: int = 0        # Modus "schnell": Nutzdaten je 0x36 (0 = wie sicher)
     fast_belegt: bool = False  # Modus "schnell" schon am Geraet erfolgreich?
     ident_bereich: tuple = ()  # vom Bootloader gesicherter Ident-Bereich (start, ende) - bleibt beim Flashen
+    ident_sicherung: tuple = ()  # wo der Bootloader ihn sichert (im Bootbereich)
+    sektoren_obd: tuple = ()   # loeschbare Einheiten ueber OBD fuer "nur Aenderungen"
     notes: list = field(default_factory=list)
 
 
@@ -71,7 +73,8 @@ PROFILES = {
         bootmode="ME7BootTool", rom_checksum="me7", obd_write=True, obd_read_via="med7diag",
         sgo_layout=((0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)),
         busy_nrcs=(0x21, 0x23), abschluss_c5=3, fast_chunk=250, fast_belegt=True,
-        ident_bereich=(0x818000, 0x81818F),
+        ident_bereich=(0x818000, 0x81818F), ident_sicherung=(0x80FC00, 0x80FD8F),
+        sektoren_obd=((0x810000, 0x81FFFF),) + tuple((a, a + 0xFFFF) for a in range(0x820000, 0x900000, 0x10000)),
         notes=[
             "Bootmode lesen und schreiben am Teststeuergeraet erprobt (med7toolbox).",
             "OBD-Lesen per RequestUpload erprobt, byte-gleich zum Bootmode-Dump.",

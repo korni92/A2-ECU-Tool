@@ -358,8 +358,9 @@ class Geraet:
         new, art, v = self.sgo_bauen(img, f"{self.name}_{s['name']}", vorlage_id, experimentell_ok)
         return self._sgo_ablegen(s, new, art, v)
 
-    def sgo_bauen(self, img, name_hint, vorlage_id=None, experimentell_ok=False):
-        """SGO fuer ein Image bauen (Vorlage: importierte SGO). Gibt (sgo, art, vorlage-record) zurueck."""
+    def sgo_bauen(self, img, name_hint, vorlage_id=None, experimentell_ok=False, layout=None):
+        """SGO fuer ein Image bauen (Vorlage: importierte SGO). layout: eigene Blockaufteilung
+        ((start, ende), ...), z.B. je Sektor. Gibt (sgo, art, vorlage-record) zurueck."""
         v = self.original(vorlage_id) if vorlage_id else self.sgo_vorlage()
         if v is None:
             raise WerkstattError("Keine SGO-Vorlage importiert")
@@ -367,11 +368,13 @@ class Geraet:
         p = self.profile
         prot_hit = [b for b in tmpl.blocks if not (b.erase[1] < p.protected[0] or b.erase[0] > p.protected[1])]
         layout_belegt = bool(p.sgo_layout) and p.obd_write and p.obd_flash.startswith("belegt")
-        if prot_hit or profiles.guess_from_sgo(tmpl) != p.key:
+        if layout is not None or prot_hit or profiles.guess_from_sgo(tmpl) != p.key:
             if not (experimentell_ok or layout_belegt):
                 raise WerkstattError("Vorlage passt nicht zur Blockaufteilung dieses Profils (fremde SGO oder "
                                      "Bootbereich). Mit --experimentell wird eine neue Aufteilung erzeugt.")
-            if p.sgo_layout:
+            if layout is not None:
+                pass
+            elif p.sgo_layout:
                 layout = p.sgo_layout
             else:
                 start = p.protected[1] + 1
@@ -386,6 +389,8 @@ class Geraet:
             new = sgomod.synthesize(tmpl, name, version, blocks)
             art = ("neu erzeugt (Aufteilung am Geraet belegt)" if p.sgo_layout and layout_belegt
                    else "neu erzeugt (EXPERIMENTELL)")
+            if len(layout) > 3:
+                art = f"neu erzeugt ({len(layout)} Sektoren)"
         else:
             new = tmpl.rebuild(img, p.image_base, sgomod.default_block_checksum)
             art = "aus Vorlage"

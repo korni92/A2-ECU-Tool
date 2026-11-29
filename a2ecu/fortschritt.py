@@ -106,3 +106,21 @@ def plan_lesen(size, sec_per_byte=0.0014):
     """Schritte fuer OBD-Lesen ueber RequestUpload."""
     return Plan([("Verbindung und Programmier-Session", 3), ("Login (Seed/Key)", 1),
                  (f"Flash lesen {size // 1024} KB", size * sec_per_byte), ("Kommunikation beenden", 1)])
+
+
+def plan_sektoren(sgo, profile, vorher=(), chip_erase=False, abschluss=True, sec_per_byte=None):
+    """Schritte fuer sektorweises Flashen (BIN ueber OBD): je Block ein Schritt
+    (vergleichen bzw. loeschen, uebertragen, pruefen)."""
+    chunk = profile.transfer_chunk
+    spb = sec_per_byte or (0.289 / 250 if chunk >= 200 else 0.219 / 128)
+    n = len(sgo.blocks)
+    steps = [("Verbindung und Programmier-Session", 3), ("Login (Seed/Key)", 1)] + list(vorher)
+    if chip_erase:
+        steps.append(("CHIP-ERASE: gesamten Flash inkl. Bootloader loeschen", 30))
+    for k, b in enumerate(sgo.blocks, 1):
+        steps.append((f"Block {k}/{n}: 0x{b.start:06X}-0x{b.end:06X} ({b.size // 1024} KB)",
+                      len(b.stream) * spb + 1 + b.size / 0x10000 * 1.7))
+    if abschluss and getattr(profile, "abschluss_c5", 0):
+        steps.append(("Abschluss (Programmierung im Steuergeraet abschliessen)", 1))
+    steps.append(("Kommunikation beenden", 1))
+    return Plan(steps)

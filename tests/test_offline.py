@@ -372,6 +372,43 @@ class TestEchteDateien(unittest.TestCase):
             si = g.stand_image(st)
             self.assertEqual(si[0x18000:0x18190], img[0x18000:0x18190])   # Ident vom Geraet
             self.assertTrue(checksums.check("med7", si)["ok"])
+            self.assertIn("2 Block/Bloecke geschrieben, 13 waren schon gleich", out)
+
+    def test_bin_chiperase_und_zaehler(self):
+        import io
+        import contextlib
+        import a2tool
+        path, img = self._med7_dump()
+        vorlage = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                   if f.lower().endswith(".sgo") and profiles.guess_from_sgo(sgo.Sgo.load(os.path.join(DATEN, f))) != "4mv"]
+        if not vorlage:
+            self.skipTest("keine Bosch-SGO als Vorlage")
+        with tempfile.TemporaryDirectory() as root:
+            a2tool.ROOT = root
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            g.importieren(path, "flash")
+            g.importieren(vorlage[0])
+            klon = bytearray(img)
+            klon[0x18000:0x18010] = b"NEUER-IDENT-0001"
+            kp = os.path.join(root, "klon.bin")
+            with open(kp, "wb") as f:
+                f.write(klon)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc_n = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--ident", "bin"])
+                rc_c = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase"])
+                rc_u = a2tool.main(["obd", "flashen", "t", "--bin", path, "--trocken"])
+            out = buf.getvalue()
+            self.assertEqual(rc_n, 1)                                     # ohne Chip-Erase nicht moeglich
+            self.assertEqual(rc_c, 0)
+            self.assertIn("3 Block/Bloecke geschrieben", out)
+            self.assertIn("Ident-Sicherung 0x80FC00", out)               # Sicherung angeglichen
+            st = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
+            si = g.stand_image(st)
+            self.assertEqual(si[0x18000:0x18010], b"NEUER-IDENT-0001")
+            self.assertEqual(si[0xFC00:0xFC10], b"NEUER-IDENT-0001")
+            self.assertIn("0 Block/Bloecke geschrieben, 15 waren schon gleich", out)
+            self.assertIn("0x1E8=80, 0x1E9=07, 0x1EA=01", out)           # nichts geschrieben -> kein Abschluss
 
     def test_me7_multipoint(self):
         dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))

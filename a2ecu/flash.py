@@ -63,6 +63,12 @@ class VagFlasher:
         self.kwp, self.p = kwp, profile
         self.first_delay = 0.0 if getattr(kwp, "simulated", False) else 1.0
         self.c5_ok = 0               # erfolgreiche 33-C5-Abfragen in dieser Sitzung
+        self.c5_ctr = 0              # Abbild von [1BB5] im Bootloader
+        self.c5_letztes_ok = None
+        self.c5_guter_block = None
+        self.writes = 0              # Downloads in dieser Sitzung
+        self.abschluss_nach = -1     # nach wie vielen Downloads der Abschluss zuletzt lief
+        self.boot_frei = False       # Chip-Erase-Modus: Bootbereich darf geschrieben werden
         self.upload_done = False     # nach 0x35 laesst der MED7-Bootloader den Abschluss aus
         self.abschluss = True
         self.plan = None             # fortschritt.Plan: Schritte und Gesamtfortschritt
@@ -142,6 +148,8 @@ class VagFlasher:
             raise FlashAbort(f"Login abgelehnt: {r.hex(' ')}")
 
     def check_range(self, start, end):
+        if self.boot_frei:
+            return
         ps, pe = self.p.protected
         if not (end < ps or start > pe):
             raise FlashAbort(f"Bereich 0x{start:06X}-0x{end:06X} beruehrt den geschuetzten Bootbereich "
@@ -183,37 +191,114 @@ class VagFlasher:
         r = self.req([0x37], timeout=5.0, what="transferexit")
         if r[:1] != b"\x77":
             raise FlashAbort(f"TransferExit: Antwort {r.hex(' ')}")
+        self.writes += 1
+
+    # ---- Ergebnis-Zaehler wie im MED7-Bootloader ([1BB5], Code 0xA4B8/0xA544):
+    # jede erfolgreiche 33-C5-Abfrage zaehlt hoch, die dritte schliesst ab (ROMSYS-Pruefung, EEPROM),
+    # jede fehlgeschlagene setzt auf 0 zurueck.
+    def _c5_ergebnis(self, ok, block=None):
+        self.c5_letztes_ok = ok
+        if ok:
+            self.c5_ok += 1
+            if block is not None:
+                self.c5_guter_block = block
+            if self.c5_ctr == 2:
+                self.c5_ctr = 0
+                self.abschluss_nach = self.writes      # Abschluss lief nach so vielen Downloads
+            else:
+                self.c5_ctr += 1
+        else:
+            self.c5_ctr = 0
 
     def check(self, start, end, cs):
         self.status(f"Pruefroutine 0x{start:06X}-0x{end:06X}, Summe {cs:04X} ...")
         r = self.req([0x31, 0xC5, *a3(start), *a3(end), (cs >> 8) & 0xFF, cs & 0xFF], timeout=10.0, what="check")
         if r[:2] != b"\x71\xC5":
             raise FlashAbort(f"Pruefroutine: Antwort {r.hex(' ')}")
-        r = self.poll([0x33, 0xC5], "check-ergebnis", [0x73, 0xC5])
+        try:
+            r = self.poll([0x33, 0xC5], "check-ergebnis", [0x73, 0xC5])
+        except Exception as e:
+            if _nrc_of(e) == 0x77:
+                self._c5_ergebnis(False)
+            raise
         if len(r) > 2 and r[2] != 0x00:
+            self._c5_ergebnis(False)
             raise FlashAbort(f"Pruefung fehlgeschlagen: {r.hex(' ')}")
-        self.c5_ok += 1
+        self._c5_ergebnis(True, (start, end, cs))
+
+    def vergleichen(self, start, end, cs):
+        """Steht im Steuergeraet schon genau das? (31 C5 mit der Summe der Datei, ohne zu loeschen).
+        True = gleich, False = verschieden (Bootloader: 7F 33 77)."""
+        try:
+            self.check(start, end, cs)
+            return True
+        except Exception as e:
+            if _nrc_of(e) == 0x77:
+                self.log("info", what="vergleich", start=f"0x{start:06X}", ergebnis="verschieden")
+                return False
+            raise
+
+    def _zaehler_schonen(self, letzter):
+        """Verhindert, dass der Bootloader mitten im Ablauf abschliesst (dritte erfolgreiche Pruefung
+        in Folge): steht [1BB5] auf 2 und folgt nicht der letzte Schritt, setzt eine absichtlich falsche
+        Pruefung ueber 2 Byte eines bekannten Blocks den Zaehler auf 0 (Code 0xA544). Sonst zaehlte
+        jeder Zwischenabschluss EEPROM 0x1EA hoch."""
+        if letzter and self.abschluss:
+            return
+        if self.c5_ctr != 2 or not getattr(self.p, "abschluss_c5", 0) or not self.c5_guter_block:
+            return
+        import zlib
+        s0 = self.c5_guter_block[0]
+        b = next((x for x in self._sgo_ref.blocks if x.start <= s0 <= x.end), None)
+        if b is None:
+            return
+        o = s0 - b.start
+        cs = zlib.crc32(self._sgo_ref.plain(b)[o:o + 2]) & 0xFFFF
+        self.status("  Zwischenabschluss verhindern (absichtlich falsche Pruefung ueber 2 Byte)")
+        if self.vergleichen(s0, s0 + 1, cs ^ 0xA5A5):
+            self.log("info", what="zaehler", text="unerwartet gleich")
+        self.log("info", what="zaehler", ctr=self.c5_ctr)
 
     def finish(self):
-        """Abschluss wie ein offizieller Tester (MED7: Code 0xA4B8). Der Bootloader erledigt ihn bei
-        der n-ten erfolgreichen 33-C5-Abfrage einer Sitzung: ROMSYS-Pruefung, bei Erfolg EEPROM
-        0x1E8 = 0 und Zaehler 0x1EA +1. Die Antwort ist in beiden Faellen 73 C5 00."""
+        """Abschluss wie ein offizieller Tester (MED7: Code 0xA4B8; NefMoto macht es genauso mit drei
+        passenden 0xC5). Der Bootloader schliesst bei der dritten erfolgreichen 33-C5-Abfrage in Folge ab:
+        ROMSYS-Pruefung, bei Erfolg EEPROM 0x1E8 = 0 und 0x1EA +1. Antwort in beiden Faellen 73 C5 00."""
         n = getattr(self.p, "abschluss_c5", 0)
         if not n or not self.abschluss or not self.c5_ok:
             return 0
         if self.upload_done:
             self.log("info", what="abschluss", text="nach Upload in derselben Sitzung nicht moeglich")
             return 0
-        extra = (-self.c5_ok) % n
         self._next()
-        self.status(f"Abschluss ({extra} weitere Ergebnisabfrage{'n' if extra != 1 else ''} 33 C5) ...")
-        for _ in range(extra):
+        if self.abschluss_nach == self.writes:
+            self.status("Abschluss: bereits mit der letzten Pruefung erfolgt")
+            return 0
+        extra = 0
+        if not self.c5_letztes_ok and self.c5_guter_block:
+            self.status("Abschluss: frische Pruefung eines geschriebenen/gleichen Blocks ...")
+            self.check(*self.c5_guter_block)
+            extra += 1
+        self.status("Abschluss (Ergebnisabfragen 33 C5) ...")
+        while self.abschluss_nach != self.writes:
             r = self.poll([0x33, 0xC5], "abschluss", [0x73, 0xC5], first_delay=0)
             if len(r) > 2 and r[2] != 0x00:
                 raise FlashAbort(f"Abschluss: {r.hex(' ')}")
-            self.c5_ok += 1
+            self._c5_ergebnis(True)
+            extra += 1
         self.log("info", what="abschluss", extra=extra, c5_ok=self.c5_ok)
         return extra
+
+    def erase_chip(self, fingerprint=b"A2ECU\x01"):
+        """Chip-Erase (31 C4 00E001-00E002): loescht den GANZEN Flash inkl. Bootloader und Ident-Sicherung.
+        Der Bootloader laeuft aus dem RAM weiter; danach muss alles neu geschrieben werden."""
+        if len(fingerprint) != 6 or not any(fingerprint):
+            raise FlashAbort("Loeschkennung: 6 Byte, nicht alle 0")
+        self.status("CHIP-ERASE: gesamter Flash inkl. Bootloader ...")
+        self.erase_sent = True
+        r = self.req([0x31, 0xC4, 0x00, 0xE0, 0x01, 0x00, 0xE0, 0x02, *fingerprint], timeout=10.0, what="chip-erase")
+        if r[:2] != b"\x71\xC4":
+            raise FlashAbort(f"Chip-Erase: Antwort {r.hex(' ')}")
+        self.poll([0x33, 0xC4], "chip-erase-ergebnis", [0x73, 0xC4])
 
     def upload(self, addr, size, progress=None):
         self.status(f"Upload 0x{addr:06X}, {size} Byte ...")
@@ -275,6 +360,47 @@ class VagFlasher:
         self.end()
         if self.plan is not None:
             self.plan.finish(True, "Flashen abgeschlossen")
+
+    def flash_sektoren(self, sgo, nur_aenderungen=True, fingerprint=b"A2ECU\x01", chip_erase=False):
+        """Je Block (Sektor): bei nur_aenderungen erst vergleichen (31 C5), gleiche ueberspringen,
+        sonst loeschen, uebertragen, pruefen. chip_erase: einmal alles loeschen, dann nur schreiben.
+        Ein Plan-Schritt je Block. Gibt (geschrieben, uebersprungen) zurueck."""
+        for b in sgo.blocks:
+            self.check_range(b.erase[0], b.erase[1])
+        geschrieben, gleich = [], []
+        self._sgo_ref = sgo
+        if chip_erase:
+            self._next()
+            self.erase_chip(fingerprint)
+        last = len(sgo.blocks) - 1
+        for i, b in enumerate(sgo.blocks):
+            self._next()
+            if nur_aenderungen and not chip_erase:
+                self._zaehler_schonen(False)     # Vergleich: nie hier abschliessen lassen
+                if self.vergleichen(b.check[0], b.check[1], b.checksum):
+                    self.status(f"  0x{b.start:06X}-0x{b.end:06X}: gleich - uebersprungen")
+                    gleich.append(b.start)
+                    self._part(1.0)
+                    continue
+            if not chip_erase:
+                self.erase(b.erase[0], b.erase[1], fingerprint)
+            self.download(b.start, b.fmt, b.size, b.stream)
+            self._zaehler_schonen(i == last)
+            self.check(b.check[0], b.check[1], b.checksum)
+            geschrieben.append(b.start)
+        if geschrieben:
+            self.finish()
+        else:
+            self.status("Nichts geschrieben - kein Abschluss (EEPROM 0x1E8 Bit 7 vom Login bleibt bis zur "
+                        "naechsten Programmierung)")
+            self.log("info", what="abschluss", text="nichts geschrieben")
+            if self.plan is not None and self.abschluss and getattr(self.p, "abschluss_c5", 0):
+                self._next()
+        self._next()
+        self.end()
+        if self.plan is not None:
+            self.plan.finish(True, f"{len(geschrieben)} geschrieben, {len(gleich)} unveraendert")
+        return geschrieben, gleich
 
     def read_flash(self, sa2_script, addr, size, progress=None):
         self._next()

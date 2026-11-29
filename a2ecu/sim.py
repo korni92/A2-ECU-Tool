@@ -174,6 +174,7 @@ class SimBosch(_SimBase):
     max_dl = 0xFB
     SECTORS = [0x0, 0x4000, 0x6000, 0x8000] + list(range(0x10000, 0x100001, 0x10000))
     KEEP = (0x818000, 0x81818E)
+    BACKUP = (0x80FC00, 0x80FD8E)
 
     def __init__(self, image, base=0x800000, protected_end=0x80FFFF, seed=None, header_ok=True):
         super().__init__(image, base, ref_me7, (protected_end + 1, base + len(image) - 1), seed)
@@ -184,6 +185,7 @@ class SimBosch(_SimBase):
         self.eeprom = {0x1E8: 0x00, 0x1E9: 0x06, 0x1EA: 0x01}
         self.c5_count = 0       # [1BB5]
         self.uploaded = False   # [9B32]
+        self.chip_erased = False
 
     def request(self, data, timeout=1.0):
         d = bytes(data)
@@ -259,16 +261,23 @@ class SimBosch(_SimBase):
 
     def _erase(self, start, end):
         b = self.base
+        if (start, end) == (0xE001, 0xE002):            # Chip-Erase (Code 0x6CD8): alles, inkl. Bootloader
+            self.mem[:] = b"\xff" * len(self.mem)
+            self.chip_erased = True
+            return True
         si = self._sector_index(start - b)
         ei = self._sector_index((end & ~1) - (b - 2))
         if si is None or ei is None or ei - 1 < si:
             return False
         if start <= self.erase_range[0] - 1:            # Bootbereich: nie
             return False
-        if 0x810000 <= start and end <= 0x81FFFF:       # Datensektor mit Sicherung
-            keep = bytes(self.mem[self.KEEP[0] - b:self.KEEP[1] - b + 1])
+        if 0x810000 <= start and end <= 0x81FFFF:       # Datensektor mit Sicherung (Code 0x68DC/0x69A4)
+            ka, ke = self.KEEP[0] - b, self.KEEP[1] - b + 1
+            ba, be = self.BACKUP[0] - b, self.BACKUP[1] - b + 1
+            if all(x == 0xFF for x in self.mem[ba:be]):  # Sicherung leer -> erst sichern
+                self.mem[ba:be] = self.mem[ka:ke]
             self.mem[start - b:end - b + 1] = b"\xff" * (end - start + 1)
-            self.mem[self.KEEP[0] - b:self.KEEP[1] - b + 1] = keep
+            self.mem[ka:ke] = self.mem[ba:be]            # Ident kommt immer aus der Sicherung zurueck
             return True
         if start > 0x81FFFE and end > 0x81FFFE and self.header_ok:
             self.mem[start - b:end - b + 1] = b"\xff" * (end - start + 1)
