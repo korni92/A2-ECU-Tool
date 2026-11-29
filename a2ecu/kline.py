@@ -37,8 +37,9 @@ class Kwp(diag.KWP2000):
 class Connection:
     """Kontextmanager: offene K-Line + KWP2000-Sitzung."""
 
-    def __init__(self, port, addresses=(0x11, 0x01), addressed=False, verbose=False, status=print):
+    def __init__(self, port, addresses=(0x11, 0x01), addressed=False, verbose=False, status=print, p3=None):
         self.port, self.addresses, self.addressed = port, addresses, addressed
+        self.p3 = p3                 # Pause nach jeder Antwort (None = med7diag-Standard 55 ms)
         self.trace = diag.Trace(verbose)
         self.status = status
         self.link = None
@@ -58,6 +59,8 @@ class Connection:
         if kwp is None:
             raise diag.LinkError("KWP2000 nicht verfuegbar (laeuft der Motor?)")
         self.kwp = Kwp(self.link, self.trace, addressed=self.addressed)
+        if self.p3 is not None:
+            self.kwp.P3_MIN = self.p3
         self.how = how
         return self.kwp
 

@@ -302,8 +302,19 @@ def _preflight(g, s, allow_experimental):
 def cmd_obd(a):
     g = Geraet(ROOT, a.name)
     p = g.profile
+    import dataclasses
+    p3 = None
+    if getattr(a, "modus", "sicher") == "schnell" and a.aktion != "lesen":
+        if not (p.fast_chunk or p.fast_p3):
+            raise WerkstattError(f"{p.key}: kein Modus 'schnell' hinterlegt")
+        if p.fast_chunk:
+            p = dataclasses.replace(p, transfer_chunk=p.fast_chunk)
+        p3 = p.fast_p3 or None
+        (ok if p.fast_belegt else warn)(
+            f"Modus schnell: {p.transfer_chunk} Byte je 0x36, Pause {int((p3 or 0.055) * 1000)} ms"
+            + ("" if p.fast_belegt else " - noch nicht am Geraet erprobt; bei Abbruch bleibt das Steuergeraet "
+               "im Bootloader, dann im Modus sicher wiederholen"))
     if getattr(a, "blockgroesse", None):
-        import dataclasses
         p = dataclasses.replace(p, transfer_chunk=int(a.blockgroesse, 0))
         warn(f"Blockgroesse fuer 0x36: {p.transfer_chunk} Byte (Standard {g.profile.transfer_chunk}); "
              "das Steuergeraet begrenzt zusaetzlich auf seine Antwort auf 0x34")
@@ -401,8 +412,9 @@ def cmd_obd(a):
     result = "abgebrochen"
     f = None
     try:
-        with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
+        with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say, p3=p3) as c:
             ok(f"Verbindung: {c.how}")
+            log("info", what="modus", modus=getattr(a, "modus", "sicher"), chunk=p.transfer_chunk, p3=p3)
             f = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
             f.abschluss = not a.ohne_abschluss
             f.flash_sgo(x, progress=progress_printer("Download"))
@@ -750,6 +762,8 @@ def build_parser():
     p.add_argument("--experimentell", action="store_true")
     p.add_argument("--via23", action="store_true", help="MED7 lesen: 0x23 statt RequestUpload (Hypothese)")
     p.add_argument("--sgo", help="flashen: fertige SGO-Datei direkt (wird als Stand abgelegt)")
+    p.add_argument("--modus", choices=["sicher", "schnell"], default="sicher",
+                   help="sicher = erprobte Werte; schnell = groessere Bloecke, kuerzere Pausen (Profil)")
     p.add_argument("--blockgroesse", help="Nutzdaten je 0x36 (MED7: bis 250, erprobt sind 128)")
     p.add_argument("--ohne-abschluss", action="store_true",
                    help="MED7: Abschluss-Schritt weglassen (EEPROM 0x1E8 bleibt 80, 0x1EA unveraendert)")

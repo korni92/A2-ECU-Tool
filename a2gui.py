@@ -429,7 +429,10 @@ class App(tk.Tk):
         self.b_sgofile = ttk.Button(obd, text="SGO-Datei ...", command=self.obd_flash_file)
         self.pruefen = tk.BooleanVar(value=False)   # Kontroll-Lesen: weiterer Login, setzt Flag/Zaehler
         self.c_pruef = ttk.Checkbutton(obd, text="danach zuruecklesen", variable=self.pruefen)
-        for b in (self.b_read, self.b_dry, self.b_flash, self.b_sgofile, self.b_back, self.c_pruef):
+        self.modus = tk.StringVar(value="sicher")
+        self.c_modus = ttk.Combobox(obd, textvariable=self.modus, values=["sicher", "schnell"],
+                                    state="readonly", width=8)
+        for b in (self.b_read, self.b_dry, self.b_flash, self.b_sgofile, self.b_back, self.c_pruef, self.c_modus):
             b.pack(side="left", padx=2)
         boot = ttk.LabelFrame(af, text="Bootmode (MED7)", padding=4)
         boot.pack(side="left", padx=8)
@@ -789,7 +792,7 @@ class App(tk.Tk):
 
     def obd_flash(self, dry=False):
         s = self.selected()[0]
-        args = ["obd", "flashen", self.g.name, s["id"]]
+        args = ["obd", "flashen", self.g.name, s["id"], "--modus", self.modus.get()]
         p = self.g.profile
         exp = ("EXPERIMENTELL" in (s.get("sgo") or {}).get("art", "") or p.obd_flash.startswith("teilweise")
                or not p.obd_write)
@@ -826,7 +829,7 @@ class App(tk.Tk):
             return
         p = self.g.profile
         bl = "\n".join(f"  0x{b.start:06X}-0x{b.end:06X}" for b in x.blocks)
-        args = ["obd", "flashen", self.g.name, "--sgo", path]
+        args = ["obd", "flashen", self.g.name, "--sgo", path, "--modus", self.modus.get()]
         if not p.obd_write:
             args.append("--experimentell")
         r = messagebox.askyesnocancel(
@@ -855,7 +858,7 @@ class App(tk.Tk):
             self.run(args + gates + self.conn_args(), stdin_text="FLASHEN\n")
 
     def obd_back(self):
-        args = ["obd", "zurueck", self.g.name]
+        args = ["obd", "zurueck", self.g.name, "--modus", self.modus.get()]
         if self.g.profile.key != "4mv":
             args.append("--experimentell")
         if ConfirmWordDialog(self, "Original zurueckspielen",
