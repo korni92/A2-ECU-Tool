@@ -726,7 +726,9 @@ class App(tk.Tk):
         s = self.selected()[0]
         args = ["stand", "sgo", self.g.name, s["id"]]
         v = self.g.sgo_vorlage()
-        if v and v["art"] == "sgo_fremd" or (self.g.profile.key != "4mv" and not v):
+        p = self.g.profile
+        belegt = bool(p.sgo_layout) and p.obd_write and p.obd_flash.startswith("belegt")
+        if not belegt and (v and v["art"] == "sgo_fremd" or (p.key != "4mv" and not v)):
             if not messagebox.askyesno("Experimentell", "Fuer dieses Steuergeraet gibt es keine passende Original-SGO.\n"
                                                          "Eine neue Blockaufteilung erzeugen (EXPERIMENTELL)?", parent=self):
                 return

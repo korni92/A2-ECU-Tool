@@ -58,14 +58,13 @@ PROFILES = {
         image_base=0x800000, image_size=0x100000, endian="little",
         eeprom="95040 (512 Byte)", sgo_format=0x11,
         protected=(0x800000, 0x80FFFF),
-        obd_flash="EXPERIMENTELL - Ablauf aus dem Bootloader abgeleitet, noch nie am Steuergeraet gelaufen; "
-                  "nur mit --experimentell und Fallnetz Bootmode",
+        obd_flash="belegt (Teststeuergeraet 036906013F 4628, 29.11.2026: SGO mit 2 Bloecken geflasht, "
+                  "Rueckleseprobe ueber OBD identisch, Steuergeraet startet)",
         obd_read="belegt (med7diag: Programmier-Session, Login, RequestUpload 0x35; Wegfahrsperre muss "
                  "authentifiziert sein; setzt Flash-Flag und Zaehler im EEPROM 0x1E8/0x1E9)",
         kline_addresses=(0x11, 0x01),
         erase_fingerprint=True, transfer_chunk=128,
-        bootmode="ME7BootTool", rom_checksum="me7", obd_write=False, obd_read_via="med7diag",
-        obd_write_experimental=True,
+        bootmode="ME7BootTool", rom_checksum="me7", obd_write=True, obd_read_via="med7diag",
         sgo_layout=((0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)),
         busy_nrcs=(0x21, 0x23),
         notes=[
@@ -86,6 +85,10 @@ PROFILES = {
             "  36: Strom wie in der SGO: Text bis 0x1A, Versionsbyte 01, BCB-Token XOR 'GEHEIM'; "
             "7F 36 78 waehrend der Verarbeitung.",
             "  31 C5: genau 10 Byte = Start(3) Ende(3) Summe(2); Summe = untere 16 Bit CRC32.",
+            "Am Geraet erprobt (29.11.2026, Protokoll 20261129_173341_obd_flashen.jsonl): Login, "
+            "Loeschen 0x810000-0x81FFFF ~1 s und 0x820000-0x8FFFFF ~8 s (dazwischen 7F 33 23), "
+            "34 -> 74 FB, 6702 x 36 mit 128 Byte je ~0,22 s, 37 -> 77, 31 C5 -> 73 C5 00 "
+            "(Block 2 nach ~15 s). Download gesamt ~25 min; Rueckleseprobe 35 -> 75 FB, 250 Byte je Block, ~24 min.",
             "  Nach dem Neustart prueft der Bootloader die ROMSYS-Seitensumme (Kopf 0x808000) und "
             "startet erst dann die Anwendung.",
         ]),

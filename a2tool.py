@@ -302,6 +302,11 @@ def _preflight(g, s, allow_experimental):
 def cmd_obd(a):
     g = Geraet(ROOT, a.name)
     p = g.profile
+    if getattr(a, "blockgroesse", None):
+        import dataclasses
+        p = dataclasses.replace(p, transfer_chunk=int(a.blockgroesse, 0))
+        warn(f"Blockgroesse fuer 0x36: {p.transfer_chunk} Byte (Standard {g.profile.transfer_chunk}); "
+             "das Steuergeraet begrenzt zusaetzlich auf seine Antwort auf 0x34")
     if a.aktion == "lesen":
         size = int(a.groesse, 0) if a.groesse else p.image_size
         if p.obd_read_via == "med7diag":
@@ -731,6 +736,7 @@ def build_parser():
     p.add_argument("--experimentell", action="store_true")
     p.add_argument("--via23", action="store_true", help="MED7 lesen: 0x23 statt RequestUpload (Hypothese)")
     p.add_argument("--sgo", help="flashen: fertige SGO-Datei direkt (wird als Stand abgelegt)")
+    p.add_argument("--blockgroesse", help="Nutzdaten je 0x36 (MED7: bis 250, erprobt sind 128)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.set_defaults(fn=cmd_obd)
 

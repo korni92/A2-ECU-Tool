@@ -361,8 +361,9 @@ class Geraet:
         tmpl = sgomod.Sgo.parse(self.read_original(v["id"]))
         p = self.profile
         prot_hit = [b for b in tmpl.blocks if not (b.erase[1] < p.protected[0] or b.erase[0] > p.protected[1])]
+        layout_belegt = bool(p.sgo_layout) and p.obd_write and p.obd_flash.startswith("belegt")
         if prot_hit or profiles.guess_from_sgo(tmpl) != p.key:
-            if not experimentell_ok:
+            if not (experimentell_ok or layout_belegt):
                 raise WerkstattError("Vorlage passt nicht zur Blockaufteilung dieses Profils (fremde SGO oder "
                                      "Bootbereich). Mit --experimentell wird eine neue Aufteilung erzeugt.")
             if p.sgo_layout:
@@ -378,7 +379,8 @@ class Geraet:
                 name, version = ((f"{m.group(1).decode()}_{m.group(2).decode()}.sgm", m.group(2).decode()) if m
                                  else (f"{self.name}_{s['name']}.sgm", "0000"))
             new = sgomod.synthesize(tmpl, name, version, blocks)
-            art = "neu erzeugt (EXPERIMENTELL)"
+            art = ("neu erzeugt (Aufteilung am Geraet belegt)" if p.sgo_layout and layout_belegt
+                   else "neu erzeugt (EXPERIMENTELL)")
         else:
             new = tmpl.rebuild(img, p.image_base, sgomod.default_block_checksum)
             art = "aus Vorlage"
