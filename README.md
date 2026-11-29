@@ -53,7 +53,9 @@ Without arguments the file opens the graphical interface. With arguments it is t
 
 ## The interface at a glance
 
-Top: ECU, serial port, *Connection* options, language, *Environment* (what is installed, what is missing).
+Top: ECU, serial port, *Connection* options (KWP header, byte log, K-Line baud rate), language, *Environment*
+(what is installed, what is missing). The K-Line baud rate is found automatically where the profile allows it
+(4MV: 10400 … 1200 baud) and remembered per ECU.
 Below: the selected ECU, whether a **way back** exists (an original flash), and what was flashed last.
 
 | Tab | What it is for |

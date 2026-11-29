@@ -5,6 +5,9 @@
 - Boot mode tool (C167BootTool, GPL-3.0) now included in the repository (`third_party/`); running from source
   needs no extra clone.
 - Port errors are shown as a message instead of a traceback.
+- **K-Line baud rate search (4MV):** after the 5-baud address the tool listens at 10400, 9600, 4800, 2400 and
+  1200 baud until the ECU answers; the rate found is remembered per ECU and tried first next time. MED7 stays at
+  10400. A rate can be forced under *Connection → K-Line baud rate* (`--kline-baud`). Not yet proven on a 4MV.
 
 ### 0.1.0
 First release of the A2 ECU Tool as a **single file** for Windows and Linux – no Python or installation needed,
