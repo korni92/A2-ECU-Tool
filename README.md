@@ -126,13 +126,14 @@ share logs: they contain the data that was transferred.
 
 ```
 pip install pyserial                 # Python 3.11+ recommended; Linux GUI: sudo apt install python3-tk
-git clone https://github.com/EcuProg7/C167BootTool.git    # for boot mode, into this folder
 python3 a2gui.py                     # GUI      (Windows: A2-ECU-Tool.bat)
 python3 a2tool.py --help             # command line
 python3 -m unittest discover -s tests
 pip install pyinstaller && python3 tools/build_release.py   # single file into dist/
 ```
 
+The boot mode tool is included in `third_party/C167BootTool/` (unmodified, GPL-3.0); a folder `C167BootTool/`
+next to the program takes precedence if you want another version.
 Releases are built by GitHub Actions (`.github/workflows/release.yml`) on Windows and Linux when a tag `v*`
 is pushed. Translations live in `a2ecu/sprache_en.py`; a missing entry simply shows the German text.
 Technical background (protocols, checksums, what is proven) in German: [docs/README.de.md](docs/README.de.md).
@@ -140,5 +141,5 @@ Technical background (protocols, checksums, what is proven) in German: [docs/REA
 ## License and credits
 
 GPL-3.0-or-later ([LICENSE](LICENSE)). Built on and inspired by
-[C167BootTool / ME7BootTool](https://github.com/EcuProg7/C167BootTool) (GPL-3.0, included in the release files),
+[C167BootTool / ME7BootTool](https://github.com/EcuProg7/C167BootTool) (GPL-3.0, included in `third_party/` and the release files),
 NefMoto ME7 open source, and ME7Sum. Not affiliated with Audi, Volkswagen, Bosch or Magneti Marelli.

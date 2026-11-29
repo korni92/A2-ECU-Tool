@@ -7,9 +7,12 @@ backups/
 *.sgm
 *.jsonl
 med7toolbox.json
-C167BootTool/
+/C167BootTool/
 __pycache__/
 *.pyc
 build/
 dist/
 *.spec
+# mitgeliefertes C167BootTool (GPL-3.0): Treiber-Binaries gehoeren dazu
+!third_party/C167BootTool/Drivers/*.bin
+!third_party/C167BootTool/Minimon/*.bin

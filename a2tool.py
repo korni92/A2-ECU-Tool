@@ -986,7 +986,7 @@ def cmd_boot(a):
         raise WerkstattError(f"Bootmode fuer {p.key} nicht vorgesehen")
     tool = boot.find_tool(a.tool)
     if not tool:
-        raise WerkstattError("ME7BootTool.py nicht gefunden (git clone https://github.com/EcuProg7/C167BootTool.git)")
+        raise WerkstattError("ME7BootTool.py nicht gefunden (third_party/C167BootTool fehlt - aus dem Repository wiederherstellen)")
     port = port_of(a)
     if a.aktion in ("eeprom-lesen", "eeprom-schreiben"):
         return _boot_eeprom(g, a, boot, tool, port)

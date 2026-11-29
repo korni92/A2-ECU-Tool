@@ -77,13 +77,13 @@ def pruefen(cwd=None):
     bt = find_boottool(cwd)
     pkt.append(Punkt("ME7BootTool", "ok" if bt else "warn", bt or "nicht gefunden",
                      "MED7 Bootmode lesen/schreiben",
-                     "git clone https://github.com/EcuProg7/C167BootTool.git (im Programmordner)"))
+                     "third_party/C167BootTool aus dem Repository wiederherstellen"))
     if bt:
         # ME7BootTool nimmt in der Einzeldatei die Treiber aus dem Bundle-Stamm (sys._MEIPASS)
         drv = os.path.join(pfade.BUNDLE if pfade.FROZEN else os.path.dirname(bt), "Drivers", "FX00Bx_Driver.bin")
         pkt.append(Punkt("Flash-Treiber", "ok" if os.path.exists(drv) else "fehlt",
                          "FX00Bx_Driver.bin vorhanden" if os.path.exists(drv) else "Drivers/FX00Bx_Driver.bin fehlt",
-                         "MED7 Bootmode schreiben", "C167BootTool vollstaendig klonen"))
+                         "MED7 Bootmode schreiben", "third_party/C167BootTool vollstaendig wiederherstellen"))
     cs = pfade.FROZEN or os.path.exists(os.path.join(HERE, "me7checksum.py"))
     pkt.append(Punkt("me7checksum.py", "ok" if cs else "fehlt", ("eingebaut" if pfade.FROZEN else "vorhanden") if cs
                      else "fehlt im Programmordner",
