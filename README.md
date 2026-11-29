@@ -1,7 +1,8 @@
 # a2ecu – Flash- und Versuchsstand-Werkzeug für die A2-Motorsteuergeräte
 
 Für Marelli **4MV** (A2 1.4 BBY) und Bosch **MED7.5.11** (A2 1.6 FSI BAD); ME7.1.1 nur als Referenz.
-Baut auf `med7diag.py` (K-Line, KWP2000) und `med7toolbox.py` (Diagnose, Bootmode-Lesen) auf.
+Baut auf `med7diag.py` (K-Line, KWP2000, MED7 OBD-Lesen), `med7toolbox.py` (Diagnose, Bootmode lesen/schreiben)
+und `me7checksum.py` (ME7/MED7-Multipoint-Prüfsummen) auf.
 Diese beiden Dateien bleiben unverändert.
 
 **Hardware-Stand: Die Abläufe sind an echten Dateien und gegen simulierte Steuergeräte geprüft,
@@ -37,13 +38,19 @@ Werkstatt-Ordner: `./werkstatt` (oder `A2ECU_WERKSTATT=/pfad`). Port: `--port` o
 
 1. **Originale sind unantastbar**: Import mit SHA-256, schreibgeschützt. Vor jeder Nutzung wird der Hash geprüft.
 2. **Jeder Stand ist reproduzierbar**: Basis (Original oder Stand) plus Änderungsliste (Patches, Übernahmen
-   aus anderen Images/SGOs) plus Prüfsummenkorrektur, alles in `stand.json`.
-3. **Kein Schreiben ohne Rückweg**: Ohne importiertes Original wird nicht geflasht. `obd zurueck` spielt das
+   aus anderen Images/SGOs oder eine komplette Datei), alles in `stand.json`.
+3. **Prüfsummen: immer prüfen, nie automatisch korrigieren.** Geprüft wird bei Import, Lesen, jedem neuen Stand
+   und unmittelbar vor jedem Schreiben. Korrigiert wird nur auf ausdrücklichen Wunsch (`stand korrigieren`,
+   `pruefsumme korrigieren`, `sgo bauen --pruefsumme-korrigieren`) und immer in einen **neuen** Stand bzw. eine
+   neue Datei. Schreiben mit falscher Prüfsumme nur nach Eingabe von `TROTZDEM`.
+4. **Kein Schreiben ohne Rückweg**: Ohne importiertes Original wird nicht geflasht. `obd zurueck` spielt das
    Original wieder ein und baut dafür bei Bedarf den Stand `original` und seine SGO.
-4. **Bootbereich ist gesperrt**: 4MV 0x0000–0x3FFF, MED7 0x800000–0x80FFFF. Weder Patches noch Lösch-/Schreibbefehle
-   dürfen ihn berühren. Damit bleibt der Bootloader und damit OBD-Flashen immer erhalten.
-5. **Trockenlauf zuerst**: `--trocken` spielt den kompletten Ablauf gegen ein simuliertes Steuergerät durch.
-6. **Alles wird protokolliert**: jede Anfrage und Antwort als JSONL in `protokoll/`, Verlauf in `verlauf.jsonl`,
+5. **Bootbereich**: 4MV 0x0000–0x3FFF, MED7 0x800000–0x80FFFF. Über OBD wird er nie gelöscht oder geschrieben,
+   beim 4MV gar nicht. Bei MED7/ME7 schreibt der Bootmode immer den kompletten Flash; ein *geänderter* Bootbereich
+   ist nur mit `--bootbereich` (Stand) bzw. einer kompletten Datei möglich und braucht vor dem Schreiben die
+   Eingabe `BOOTLOADER`.
+6. **Trockenlauf zuerst**: `--trocken` spielt den kompletten Ablauf gegen ein simuliertes Steuergerät durch.
+7. **Alles wird protokolliert**: jede Anfrage und Antwort als JSONL in `protokoll/`, Verlauf in `verlauf.jsonl`,
    und welcher Stand zuletzt erfolgreich im Steuergerät war. Bricht ein Versuch nach dem Löschbefehl ab, steht dort
    „UNSICHER“. Ein Abbruch davor (z.B. keine Verbindung, Login abgelehnt) lässt den Eintrag unverändert.
 
@@ -62,20 +69,25 @@ a2tool obd flashen bby_test getr_dq --port /dev/ttyUSB0 --pruefen
 a2tool obd zurueck bby_test --port /dev/ttyUSB0       # Rückweg
 ```
 
-Die 4MV-ROM-Prüfsumme (0x7FFE8/0x7FFEA) wird bei jedem Stand automatisch korrigiert.
+Nach dem Patch meldet `stand neu` die 4MV-ROM-Prüfsumme (0x7FFE8/0x7FFEA) als falsch. Korrigieren:
+`a2tool stand korrigieren bby_test getr_dq` (fragt nach, legt `getr_dq_ks` an), dann damit weiterarbeiten.
 
 ### MED7 (A2 BAD), Bootmode
 
 ```
 a2tool geraet anlegen bad_test --profil med7
-a2tool boot lesen bad_test --port /dev/ttyUSB0          # oder vorhandenen Dump importieren
-a2tool stand neu bad_test kopie --basis o1
-a2tool boot schreiben bad_test kopie --port /dev/ttyUSB0   # mit Rückleseprobe
+a2tool boot lesen bad_test --port /dev/ttyUSB0          # oder: a2tool obd lesen bad_test --port ... (med7diag)
+a2tool stand neu bad_test versuch --basis o1 --patch 0x89xxxx=0x..
+a2tool stand korrigieren bad_test versuch                # Multipoint-Prüfsummen, nach Rückfrage -> versuch_ks
+a2tool boot schreiben bad_test versuch_ks --port /dev/ttyUSB0   # mit Rückleseprobe
+a2tool boot schreiben bad_test --datei komplett.bin --port /dev/ttyUSB0   # beliebige 1-MB-BIN inkl. Bootbereich
 ```
 
-Geänderte MED7-Stände: interne Prüfsummen zuerst mit **ME7Sum** korrigieren, dann mit `--me7sum-ok` bestätigen
-(oder bewusst `--ohne-pruefsumme`). Beim Schreiben im Bootmode bekommt ME7BootTool keine automatischen Eingaben.
-Jede Rückfrage (unbekannte Chip-ID, Dateigröße) führt zum Abbruch, bevor gelöscht wird.
+MED7: Lesen über OBD (med7diag, RequestUpload) setzt das Programmier-Flag im EEPROM; der Flash-Inhalt bleibt gleich.
+Schreiben über OBD ist gesperrt, nur Bootmode. Beim Schreiben im Bootmode bekommt ME7BootTool keine automatischen
+Eingaben: jede Rückfrage (unbekannte Chip-ID, Dateigröße) führt zum Abbruch, bevor gelöscht wird.
+Prüfsummen über `me7checksum.py` (nur Multipoint-Block); ME7Sum ist optional und wird, falls vorhanden, nur bei
+`a2tool pruefsumme pruefen` als zweite Meinung gefragt.
 
 ### Daten aus verwandten Steuergeräten
 
@@ -92,10 +104,11 @@ Jede Rückfrage (unbekannte Chip-ID, Dateigröße) führt zum Abbruch, bevor gel
 | Seed/Key | SA2 = Bootloader-Routine 0x1612 | SA2 = med7diag compute_key, Konstante im Bootbereich |
 | Löschen/Prüfen | 31 C4 / 31 C5, Formate aus dem Bootloader | C4/C5 im Bootbereich gefunden, Parameter angenommen |
 | Download | 34 Adr 01 Größe → 74 C8, Strom = SGO | Format 0x11 angenommen |
-| Lesen über OBD | 35 im Bootloader, 58 Byte je Block | laut med7diag nur im Auto |
+| Lesen über OBD | 35 im Bootloader, 58 Byte je Block | med7diag RequestUpload, funktioniert (setzt Flag) |
+| Schreiben über OBD | SGO | gesperrt – nur Bootmode |
 | Blockaufteilung | aus Original-SGO | **offen**: SGO wird mit `--experimentell` neu erzeugt |
-| Interne Prüfsumme | eingebaut | ME7Sum (extern) |
-| Bootmode | – | ME7BootTool, mit Rückleseprobe |
+| Interne Prüfsumme | ROM-Wortsumme, eingebaut | Multipoint über me7checksum.py |
+| Bootmode | – | ME7BootTool lesen/schreiben (kompletter Flash), mit Rückleseprobe |
 
 Offen und erst am Steuergerät zu klären:
 - Springt die 4MV-Anwendung bei `10 85` sauber in den Bootloader? `a2tool` baut die Verbindung bei Bedarf einmal neu auf.
@@ -115,6 +128,7 @@ Offen und erst am Steuergerät zu klären:
 - `a2ecu/werkstatt.py`: Ablage, Originale, Stände, Verlauf, Rückweg
 - `a2ecu/boot.py`: Bootmode über ME7BootTool
 - `a2ecu/profiles.py`: Steuergeräte-Profile mit Belegstellen
-- `a2ecu/checksums.py`: 4MV-ROM-Prüfsumme, ME7Sum-Aufruf
+- `a2ecu/checksums.py`: Prüfen/Korrigieren (4MV-ROM, ME7-Multipoint über me7checksum.py), ME7Sum optional
+- `me7checksum.py`, `me7boot_linux.py`, `med7diag.py`, `med7toolbox.py`: Basisskripte
 
 Lizenz: GPL-3.0-or-later (wie med7diag, NefMotoOpenSource, C167BootTool).

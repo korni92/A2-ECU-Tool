@@ -56,7 +56,7 @@ def pruefen(cwd=None):
     pkt.append(Punkt("tkinter", "ok" if _module("tkinter") else "warn",
                      "installiert" if _module("tkinter") else "nicht installiert",
                      "nur fuer die grafische Oberflaeche", "sudo apt install python3-tk"))
-    for fn, zweck in (("med7diag.py", "K-Line-Transport"), ("med7toolbox.py", "Bootmode-Aufruf, Diagnose")):
+    for fn, zweck in (("med7diag.py", "K-Line-Transport, MED7 OBD-Lesen"), ("med7toolbox.py", "Bootmode-Aufruf, Diagnose")):
         ok = os.path.exists(os.path.join(HERE, fn))
         pkt.append(Punkt(fn, "ok" if ok else "fehlt", "vorhanden" if ok else "fehlt im Programmordner", zweck,
                          "aus dem Repository wiederherstellen"))
@@ -69,9 +69,13 @@ def pruefen(cwd=None):
         pkt.append(Punkt("Flash-Treiber", "ok" if os.path.exists(drv) else "fehlt",
                          "FX00Bx_Driver.bin vorhanden" if os.path.exists(drv) else "Drivers/FX00Bx_Driver.bin fehlt",
                          "MED7 Bootmode schreiben", "C167BootTool vollstaendig klonen"))
+    cs = os.path.exists(os.path.join(HERE, "me7checksum.py"))
+    pkt.append(Punkt("me7checksum.py", "ok" if cs else "fehlt", "vorhanden" if cs else "fehlt im Programmordner",
+                     "MED7/ME7-Pruefsummen pruefen (immer) und auf Wunsch korrigieren",
+                     "aus dem Repository wiederherstellen"))
     m7 = shutil.which("ME7Sum") or shutil.which("me7sum")
-    pkt.append(Punkt("ME7Sum", "ok" if m7 else "warn", m7 or "nicht im PATH",
-                     "Pruefsummen geaenderter MED7-Staende", "ME7Sum bauen und in den PATH legen"))
+    pkt.append(Punkt("ME7Sum (optional)", "ok" if m7 else "info", m7 or "nicht installiert - nicht noetig",
+                     "nur zweite Meinung zu me7checksum.py", "optional: ME7Sum bauen und in den PATH legen"))
     ports = serial_ports()
     pkt.append(Punkt("Serieller Port", "ok" if ports else "warn",
                      ", ".join(f"{d} ({n})" for d, n in ports) or "kein USB-Seriell-Adapter gefunden",

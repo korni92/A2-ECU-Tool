@@ -50,6 +50,62 @@ class TestKern(unittest.TestCase):
             f.check_range(0x3000, 0x7FFFF)
 
 
+def _bin(tmp, name, data):
+    path = os.path.join(tmp, name)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+class TestPruefsummenPolitik(unittest.TestCase):
+    """Pruefen immer, korrigieren nie automatisch; Bootbereich nur mit Freigabe."""
+
+    def test_4mv_keine_autokorrektur(self):
+        img = bytearray(random.Random(9).getrandbits(8) for _ in range(0x80000))
+        checksums.mv4_fix(img)
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "4mv")
+            (o,) = g.importieren(_bin(root, "f.bin", bytes(img)), "flash")
+            self.assertTrue(o["pruefsumme"]["ok"])
+            s = g.stand_neu("p", o["id"], ["0x60000=0x12,0x34"])
+            self.assertFalse(s["pruefsumme"]["ok"])
+            si = g.stand_image(s)
+            self.assertEqual(si[0x7FFE8:0x7FFEC], bytes(img[0x7FFE8:0x7FFEC]))   # nichts angefasst
+            self.assertEqual(si[0x60000:0x60002], b"\x12\x34")
+            k = g.stand_korrigieren(s["id"])
+            self.assertTrue(k["pruefsumme"]["ok"])
+            self.assertEqual(g.stand_image(g.stand(s["id"])), si)                   # alter Stand bleibt
+
+    def test_4mv_bootbereich_nie(self):
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "4mv")
+            (o,) = g.importieren(_bin(root, "f.bin", bytes(0x80000)), "flash")
+            with self.assertRaises(werkstatt.WerkstattError):
+                g.stand_neu("b", o["id"], ["0x100=0x01"])
+            with self.assertRaises(werkstatt.WerkstattError):
+                g.stand_neu("b", o["id"], ["0x100=0x01"], bootbereich=True)
+
+    def test_med7_bootbereich_mit_freigabe(self):
+        img = bytes(random.Random(3).getrandbits(8) for _ in range(0x100000))
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            (o,) = g.importieren(_bin(root, "f.bin", img), "flash")
+            with self.assertRaises(werkstatt.WerkstattError):
+                g.stand_neu("b", o["id"], ["0x800100=0x01"])
+            s = g.stand_neu("b", o["id"], ["0x800100=0x01"], bootbereich=True)
+            self.assertEqual(s["bootbereich_abweichend"], 1)
+            # komplette Datei: Bootbereich anders -> nur mit Freigabe
+            other = bytearray(img)
+            other[0x10] ^= 0xFF
+            other[0x90000] ^= 0xFF
+            path = _bin(root, "komplett.bin", bytes(other))
+            with self.assertRaises(werkstatt.WerkstattError):
+                g.stand_neu("k1", o["id"], datei=path)
+            k = g.stand_neu("k2", o["id"], datei=path, bootbereich=True)
+            self.assertEqual(g.stand_image(k), bytes(other))
+            self.assertEqual(k["aenderungen"][0]["geaenderte_bytes"], 2)
+
+
 DATEN = os.environ.get("A2ECU_TESTDATEN")
 
 
@@ -78,6 +134,22 @@ class TestEchteDateien(unittest.TestCase):
                 e = sim.Sim4MV(bytearray(g.read_original(recs[1]["id"])))
                 flash.VagFlasher(e, g.profile, status=lambda s: None).flash_sgo(new)
                 self.assertEqual(bytes(e.mem[0x4000:]), g.stand_image(g.stand(s["id"]))[0x4000:])
+
+    def test_me7_multipoint(self):
+        dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                 if f.lower().endswith(".bin") and os.path.getsize(os.path.join(DATEN, f)) == 0x100000]
+        if not dumps or not checksums.me7_available():
+            self.skipTest("kein 1-MB-Dump oder me7checksum.py fehlt")
+        for fn in dumps:
+            with open(fn, "rb") as f:
+                img = f.read()
+            c = checksums.check("med7", img)
+            self.assertTrue(c["ok"], fn)
+            bad = bytearray(img)
+            bad[0x90010] ^= 0x01
+            self.assertFalse(checksums.check("med7", bad)["ok"], fn)
+            fixed, _ = checksums.fix("med7", bytes(bad))
+            self.assertTrue(checksums.check("med7", fixed)["ok"], fn)
 
 
 if __name__ == "__main__":

@@ -22,7 +22,9 @@ class Profile:
     erase_fingerprint: bool    # 4MV: 6 Byte (nicht alle 0) hinter Start/Ende bei 31 C4
     transfer_chunk: int        # Nutzdaten je 0x36
     bootmode: str              # Werkzeug fuer Bootmode oder ""
-    rom_checksum: str          # "4mv" | "me7sum" | ""
+    rom_checksum: str          # "4mv" | "me7" | ""
+    obd_write: bool = True     # SGO-Flashen ueber OBD erlaubt
+    obd_read_via: str = "vag"  # "vag" (a2ecu.flash) | "med7diag"
     notes: list = field(default_factory=list)
 
 
@@ -53,16 +55,20 @@ PROFILES = {
         image_base=0x800000, image_size=0x100000, endian="little",
         eeprom="95040 (512 Byte)", sgo_format=0x11,
         protected=(0x800000, 0x80FFFF),
-        obd_flash="teilweise belegt (C4/C5 und Seed/Key im Bootbereich, Blockaufteilung offen)",
-        obd_read="laut med7diag nur im Auto (Wegfahrsperre), experimentell",
+        obd_flash="nicht vorgesehen - Schreiben nur im Bootmode",
+        obd_read="belegt (med7diag: Programmier-Session, Login, RequestUpload 0x35; Wegfahrsperre muss "
+                 "authentifiziert sein; setzt Flash-Flag und Zaehler im EEPROM 0x1E8/0x1E9)",
         kline_addresses=(0x11, 0x01),
         erase_fingerprint=False, transfer_chunk=128,
-        bootmode="ME7BootTool", rom_checksum="me7sum",
+        bootmode="ME7BootTool", rom_checksum="me7", obd_write=False, obd_read_via="med7diag",
         notes=[
+            "Bootmode lesen und schreiben am Teststeuergeraet erprobt (med7toolbox).",
+            "OBD-Lesen per RequestUpload erprobt, byte-gleich zum Bootmode-Dump.",
+            "Pruefsummen: Multipoint-Block per me7checksum.py (an 2 Images bestaetigt).",
             "Bootmode: ME7BootTool -readextflash / -writeextflash me7 (AM29F800BB, Bottom Boot).",
             "Seed/Key: SA2 wie ME7 (0x5FBD5DBD, 5 Runden) - Konstante im Bootbereich 0x443C/0x95F6.",
             "Routinen C4/C5 werden im Bootbereich verglichen (0xA2EE/0xA2F4).",
-            "Ohne echte MED7-SGO ist die Blockaufteilung nicht belegt: OBD-Flashen nur nach Bestaetigung.",
+            "Ohne echte MED7-SGO ist die Blockaufteilung nicht belegt; OBD-Flashen ist gesperrt.",
         ]),
     "me7": Profile(
         key="me7", title="Bosch ME7.1.1 (Referenz A3 3.2 DQ)",
@@ -74,7 +80,7 @@ PROFILES = {
         obd_read="offen",
         kline_addresses=(0x11, 0x01),
         erase_fingerprint=False, transfer_chunk=128,
-        bootmode="ME7BootTool", rom_checksum="me7sum",
+        bootmode="ME7BootTool", rom_checksum="me7", obd_write=False, obd_read_via="med7diag",
         notes=["Nur als Referenz fuer SGO-Format und DSG-Software."]),
 }
 
