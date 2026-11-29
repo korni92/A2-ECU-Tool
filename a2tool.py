@@ -22,7 +22,8 @@ Schreiben mit falscher Pruefsumme nur nach Eingabe von TROTZDEM (--pruefsumme-fa
 
 OBD (K-Line, KKL-Kabel) - Programmier-Session, SA2-Login, Download per SGO:
   a2tool obd lesen   NAME --port P [--groesse 0x80000] [--via23]  (4MV: Bootloader-Upload, MED7: med7diag)
-  a2tool obd flashen NAME STAND --port P [--trocken] [--pruefen] [--adressiert]   (nur 4MV)
+  a2tool obd flashen NAME STAND --port P [--trocken] [--pruefen] [--adressiert] [--experimentell]
+  a2tool obd flashen NAME --sgo DATEI.sgo --port P [--trocken] ...  (fertige SGO direkt)
   a2tool obd zurueck NAME --port P [--trocken]                    (Original zurueckspielen)
 
 Bootmode (nur ME7/MED7, ME7BootTool) - schreibt IMMER den kompletten Flash inkl. Bootbereich:
@@ -341,6 +342,14 @@ def cmd_obd(a):
             s = g.stand(s["id"])
         a.stand = s["id"]
 
+    if getattr(a, "sgo", None):
+        if a.aktion != "flashen" or a.stand:
+            raise WerkstattError("--sgo nur mit 'obd flashen NAME --sgo DATEI' (ohne STAND)")
+        s = g.stand_aus_sgo(a.sgo)
+        ok(f"SGO-Datei als Stand {s['id']} '{s['name']}' (SGO unveraendert, SHA {s['sgo']['sha256'][:16]})")
+        a.stand = s["id"]
+    if not a.stand:
+        raise WerkstattError("STAND oder --sgo DATEI angeben")
     s = g.stand(a.stand)
     x, img = _preflight(g, s, a.experimentell)
     if s.get("bootbereich_abweichend"):
@@ -721,6 +730,7 @@ def build_parser():
     p.add_argument("--pruefen", action="store_true", help="nach dem Flashen zuruecklesen und vergleichen")
     p.add_argument("--experimentell", action="store_true")
     p.add_argument("--via23", action="store_true", help="MED7 lesen: 0x23 statt RequestUpload (Hypothese)")
+    p.add_argument("--sgo", help="flashen: fertige SGO-Datei direkt (wird als Stand abgelegt)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.set_defaults(fn=cmd_obd)
 

@@ -369,7 +369,7 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("A2 ECU Tool")
-        self.geometry("1100x760")
+        self.geometry("1200x760")
         self.proc = None
         self.q = queue.Queue()
         self.g = None
@@ -409,7 +409,7 @@ class App(tk.Tk):
 
         info = ttk.Frame(self, padding=(6, 0))
         info.pack(fill="x")
-        self.dev_info = ttk.Label(info, text="", foreground="gray", wraplength=1060, justify="left")
+        self.dev_info = ttk.Label(info, text="", foreground="gray", wraplength=1160, justify="left")
         self.dev_info.pack(anchor="w")
         self.rw_info = ttk.Label(info, text="")
         self.rw_info.pack(anchor="w")
@@ -426,15 +426,16 @@ class App(tk.Tk):
         self.b_dry = ttk.Button(obd, text="Trockenlauf", command=lambda: self.obd_flash(dry=True))
         self.b_flash = ttk.Button(obd, text="Stand flashen ...", command=self.obd_flash)
         self.b_back = ttk.Button(obd, text="Original zurueck ...", command=self.obd_back)
+        self.b_sgofile = ttk.Button(obd, text="SGO-Datei ...", command=self.obd_flash_file)
         self.pruefen = tk.BooleanVar(value=True)
         self.c_pruef = ttk.Checkbutton(obd, text="danach zuruecklesen", variable=self.pruefen)
-        for b in (self.b_read, self.b_dry, self.b_flash, self.b_back, self.c_pruef):
+        for b in (self.b_read, self.b_dry, self.b_flash, self.b_sgofile, self.b_back, self.c_pruef):
             b.pack(side="left", padx=2)
         boot = ttk.LabelFrame(af, text="Bootmode (MED7)", padding=4)
         boot.pack(side="left", padx=8)
         self.b_bread = ttk.Button(boot, text="Flash lesen", command=self.boot_read)
         self.b_bwrite = ttk.Button(boot, text="Stand schreiben ...", command=self.boot_write)
-        self.b_bfile = ttk.Button(boot, text="BIN-Datei schreiben ...", command=self.boot_write_file)
+        self.b_bfile = ttk.Button(boot, text="BIN-Datei ...", command=self.boot_write_file)
         for b in (self.b_bread, self.b_bwrite, self.b_bfile):
             b.pack(side="left", padx=2)
 
@@ -594,6 +595,7 @@ class App(tk.Tk):
         st(self.b_dry, has_sgo and rw_ok, None)
         st(self.b_flash, obd_w and has_sgo and rw_ok and hw, None)
         st(self.b_back, obd_w and g and rw_ok and hw, None)
+        st(self.b_sgofile, obd_w and g and rw_ok, None)
         if g and not obd_w:
             reasons.append(f"{p.key}: Schreiben nur im Bootmode")
         elif g and not p.obd_write:
@@ -806,6 +808,46 @@ class App(tk.Tk):
         if gates is None:
             return
         if ConfirmWordDialog(self, "Stand flashen", text, "FLASHEN").run():
+            if self.pruefen.get():
+                args.append("--pruefen")
+            self.run(args + gates + self.conn_args(), stdin_text="FLASHEN\n")
+
+    def obd_flash_file(self):
+        path = filedialog.askopenfilename(parent=self, title="SGO-Datei flashen",
+                                          filetypes=[("SGO", "*.sgo *.SGO"), ("alle", "*")])
+        if not path:
+            return
+        try:
+            img, x, _ = self.g.sgo_bild(path)
+        except (WerkstattError, ValueError) as e:
+            messagebox.showerror("SGO-Datei", str(e), parent=self)
+            return
+        p = self.g.profile
+        bl = "\n".join(f"  0x{b.start:06X}-0x{b.end:06X}" for b in x.blocks)
+        args = ["obd", "flashen", self.g.name, "--sgo", path]
+        if not p.obd_write:
+            args.append("--experimentell")
+        r = messagebox.askyesnocancel(
+            "SGO-Datei", f"{os.path.basename(path)}\n{x.name}, Bloecke:\n{bl}\n\n"
+            "Erst einen Trockenlauf gegen das simulierte Steuergeraet machen?\n"
+            "Ja = Trockenlauf, Nein = jetzt echt flashen", parent=self)
+        if r is None:
+            return
+        if r:
+            self.run(args + ["--trocken"])
+            return
+        if not self.port.get() or not self.env_ok("pyserial"):
+            messagebox.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
+            return
+        if not p.obd_write and not messagebox.askyesno(
+                "Experimentell", p.obd_flash + "\n\nNur mit Fallnetz (Bootmode) fortfahren?", parent=self):
+            return
+        gates = self.write_gates(img)
+        if gates is None:
+            return
+        text = (f"Steuergeraet {self.g.name} ({p.title})\nSGO-Datei {os.path.basename(path)}\n\n"
+                "Die Bloecke werden geloescht und neu beschrieben. Zuendung an, Motor aus, Ladegeraet an der Batterie.")
+        if ConfirmWordDialog(self, "SGO-Datei flashen", text, "FLASHEN").run():
             if self.pruefen.get():
                 args.append("--pruefen")
             self.run(args + gates + self.conn_args(), stdin_text="FLASHEN\n")

@@ -201,6 +201,27 @@ class TestEchteDateien(unittest.TestCase):
             self.assertEqual(bytes(e.mem), img)
             self.assertEqual(e.fingerprints, [b"A2ECU\x01"] * 2)
 
+    def test_med7_sgo_datei_direkt(self):
+        dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                 if f.lower().endswith(".bin") and os.path.getsize(os.path.join(DATEN, f)) == 0x100000
+                 and b"MED7" in _lies(os.path.join(DATEN, f))]
+        vorlage = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                   if f.lower().endswith(".sgo") and profiles.guess_from_sgo(sgo.Sgo.load(os.path.join(DATEN, f))) != "4mv"]
+        if not dumps or not vorlage:
+            self.skipTest("kein MED7-Dump oder keine Bosch-SGO als Vorlage")
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "a", "med7")
+            (o,) = g.importieren(dumps[0], "flash")
+            g.importieren(vorlage[0])
+            path, _ = g.stand_sgo(g.stand_neu("orig", o["id"]), experimentell_ok=True)
+            h = werkstatt.Geraet.anlegen(root, "b", "med7")
+            h.importieren(dumps[0], "flash")
+            st = h.stand_aus_sgo(path)
+            self.assertEqual(st["sha256"], o["sha256"])            # Dump + SGO-Bloecke = Dump
+            self.assertEqual(st["sgo"]["sha256"], werkstatt.sha256(_lies(path)))
+            self.assertTrue(st["pruefsumme"]["ok"])
+            self.assertEqual(h.stand_aus_sgo(path)["id"], st["id"])  # kein zweiter Stand
+
     def test_me7_multipoint(self):
         dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
                  if f.lower().endswith(".bin") and os.path.getsize(os.path.join(DATEN, f)) == 0x100000]

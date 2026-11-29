@@ -127,6 +127,10 @@ a2tool obd flashen bad_test obd_original --port /dev/ttyUSB0 --experimentell
 a2tool obd lesen bad_test --port /dev/ttyUSB0          # danach zuruecklesen und vergleichen
 ```
 
+Eine fertige SGO-Datei geht auch direkt: `a2tool obd flashen bad_test --sgo datei.sgo --port ... --experimentell`
+(GUI: „SGO-Datei …“). Sie wird unverändert abgelegt, als Stand über das Flash-Original gelegt und vor dem
+Schreiben wie jeder Stand geprüft (Rückweg, Blockprüfsummen, interne Prüfsumme).
+
 Der Bootloader schreibt beim Löschen eine 6-Byte-Kennung (a2tool: `A2ECU\x01`) ins EEPROM und führt
 Flash-Flag/Zähler. Vorher EEPROM sichern, wenn es unberührt bleiben soll.
 
