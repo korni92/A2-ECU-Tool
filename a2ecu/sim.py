@@ -6,7 +6,7 @@ Sim4MV bildet das Verhalten des 4MV-Bootloaders nach, so wie es aus dem Code
 Download mit 8-Byte-Schluessel und Entschluesselung, Pruefsumme = Bytesumme,
 'busy' (NRC 0x21) beim ersten Abfragen, Upload mit 58 Byte je Block.
 
-SimBosch ist eine Annahme fuer ME7/MED7 (BCB/GEHEIM, CRC32-Summe), nicht belegt.
+SimBosch bildet den MED7.5.11-Bootloader nach (aus dem Code des Bootbereichs gelesen).
 """
 import random
 import zlib
@@ -17,6 +17,7 @@ from .sgo import mv4_decrypt_block, bosch_split, bosch_xor, bcb_decode
 
 
 class _SimBase:
+    simulated = True
     max_dl = 0xC8
     max_ul = 0x3F
     ul_chunk = 0x3A
@@ -158,27 +159,149 @@ class Sim4MV(_SimBase):
 
 
 class SimBosch(_SimBase):
-    """ANNAHME fuer ME7/MED7 - nicht durch ein echtes Steuergeraet belegt."""
+    """MED7.5.11-Bootloader, so wie er aus dem Code (Bootbereich 0x800000-0x80FFFF) gelesen wurde.
 
-    def __init__(self, image, base=0x800000, protected_end=0x80FFFF, seed=None):
+    Belegt: 31 C4 genau 14 Byte mit 6 Byte Kennung (nicht alle 0); Ergebnis per 33 C4,
+    7F 33 23 solange der Auftrag laeuft, 7F 33 10 bei Fehler (und vor dem Start).
+    Loeschgrenzen = Sektorgrenzen des 29F800BB; 0x810000-0x81FFFF eigener Weg (Bereich
+    0x818000-0x81818E wird gesichert und zurueckgeschrieben); ab 0x820000 nur ganz oberhalb
+    0x81FFFF. Bootbereich: hier nie (der echte Bootloader kennt Sonderwege, die a2ecu nicht nutzt).
+    34: Adresse 0x800000-0x8FFFFF, Format mit beiden Halbbytes != 0, Antwort 74 FB.
+    36/37: Strom = SGO-Strom (Text bis 0x1A, Version 01, BCB XOR GEHEIM).
+    Programmieren wie AMD-Flash: Bits nur 1->0, sonst Fehler bei 37.
+    31 C5 genau 10 Byte, Summe = untere 16 Bit CRC32; 33 C5 -> 73 C5 00 oder 7F 33 77.
+    """
+    max_dl = 0xFB
+    SECTORS = [0x0, 0x4000, 0x6000, 0x8000] + list(range(0x10000, 0x100001, 0x10000))
+    KEEP = (0x818000, 0x81818E)
+
+    def __init__(self, image, base=0x800000, protected_end=0x80FFFF, seed=None, header_ok=True):
         super().__init__(image, base, ref_me7, (protected_end + 1, base + len(image) - 1), seed)
+        self.header_ok = header_ok
+        self.romsys_ok = True   # Ergebnis der ROMSYS-Pruefung im Abschluss-Schritt
+        self.jobs = {}          # rid -> ["busy"|"ok"|"fail", busy_count]
+        self.fingerprints = []
+        self.eeprom = {0x1E8: 0x00, 0x1E9: 0x06, 0x1EA: 0x01}
+        self.c5_count = 0       # [1BB5]
+        self.uploaded = False   # [9B32]
+
+    def request(self, data, timeout=1.0):
+        d = bytes(data)
+        if d[:2] == b"\x27\x02":
+            was = self.logged_in
+            r = super().request(data, timeout)
+            if not was:                                  # Code 0xB0F8: Zaehler + Bit 7
+                self.eeprom[0x1E9] = min(0xFF, self.eeprom[0x1E9] + 1)
+                self.eeprom[0x1E8] |= 0x80
+            return r
+        if d[:1] == b"\x35" and self.logged_in:
+            self.uploaded = True
+        if d[:1] == b"\x33" and self.logged_in:
+            self.calls.append(d[:8])
+            return self._result(d[1])
+        if d[:1] == b"\x36" and self.dl is not None and len(d) - 1 > self.max_dl - 1:
+            self.calls.append(d[:8])
+            raise Nrc(0x36, 0x71)
+        return super().request(data, timeout)
+
+    def _result(self, rid):
+        j = self.jobs.get(rid)
+        if j is None:
+            raise Nrc(0x33, 0x10)
+        if j[1] > 0:
+            j[1] -= 1
+            raise Nrc(0x33, 0x23)
+        state = j[0]
+        if state == "fail":
+            del self.jobs[rid]       # wie im Bootloader: Fehlerbit wird beim Melden geloescht
+            if rid == 0xC5:
+                self.c5_count = 0
+            raise Nrc(0x33, 0x10 if rid == 0xC4 else 0x77)
+        if rid == 0xC5 and not self.uploaded:     # Code 0xA4B8
+            if self.c5_count == 2:
+                self.c5_count = 0
+                if self.romsys_ok:
+                    self.eeprom[0x1EA] = min(0xFF, self.eeprom[0x1EA] + 1)
+                    self.eeprom[0x1E8] = 0x00
+            else:
+                self.c5_count += 1
+        return bytes([0x73, rid, 0x00])
+
+    def _sector_index(self, off):
+        return self.SECTORS.index(off) if off in self.SECTORS else None
+
+    def _routine(self, d):
+        rid = d[1]
+        if rid == 0xC4:
+            if len(d) != 14:
+                raise Nrc(0x31, 0x10)
+            fp = d[8:14]
+            if not any(fp):
+                raise Nrc(0x31, 0x33)
+            self.fingerprints.append(bytes(fp))
+            start = int.from_bytes(d[2:5], "big")
+            end = int.from_bytes(d[5:8], "big")
+            ok = self._erase(start, end)
+            self.jobs[0xC4] = ["ok" if ok else "fail", 2]
+            return bytes([0x71, 0xC4])
+        if rid == 0xC5:
+            if len(d) != 10:
+                raise Nrc(0x31, 0x10)
+            start = int.from_bytes(d[2:5], "big")
+            end = int.from_bytes(d[5:8], "big")
+            cs = int.from_bytes(d[8:10], "big")
+            data = bytes(self.mem[start - self.base:end - self.base + 1])
+            self.jobs[0xC5] = ["ok" if self._checksum(data) == cs else "fail", 1]
+            return bytes([0x71, 0xC5])
+        raise Nrc(0x31, 0x12)
+
+    def _erase(self, start, end):
+        b = self.base
+        si = self._sector_index(start - b)
+        ei = self._sector_index((end & ~1) - (b - 2))
+        if si is None or ei is None or ei - 1 < si:
+            return False
+        if start <= self.erase_range[0] - 1:            # Bootbereich: nie
+            return False
+        if 0x810000 <= start and end <= 0x81FFFF:       # Datensektor mit Sicherung
+            keep = bytes(self.mem[self.KEEP[0] - b:self.KEEP[1] - b + 1])
+            self.mem[start - b:end - b + 1] = b"\xff" * (end - start + 1)
+            self.mem[self.KEEP[0] - b:self.KEEP[1] - b + 1] = keep
+            return True
+        if start > 0x81FFFE and end > 0x81FFFE and self.header_ok:
+            self.mem[start - b:end - b + 1] = b"\xff" * (end - start + 1)
+            return True
+        return False
 
     def _req_download(self, d):
+        if len(d) != 8:
+            raise Nrc(0x34, 0x10)
         addr = int.from_bytes(d[1:4], "big")
         fmt = d[4]
         size = int.from_bytes(d[5:8], "big")
-        if fmt != 0x11:
-            raise Nrc(0x34, 0x41)
+        if not (0x800000 <= addr <= 0x8FFFFF):
+            raise Nrc(0x34, 0x42)
+        if addr + size - 1 > 0x8FFFFF:
+            raise Nrc(0x34, 0x43)
+        if not (fmt & 0x0F and fmt & 0xF0):
+            raise Nrc(0x34, 0x40)
         self.dl = {"addr": addr, "size": size, "buf": bytearray()}
         return bytes([0x74, self.max_dl])
 
     def _finish_download(self):
-        text, body = bosch_split(bytes(self.dl["buf"]))
+        buf = bytes(self.dl["buf"])
+        text, body = bosch_split(buf)
+        if body[:1] != b"\x01":
+            raise Nrc(0x37, 0x72)
         plain, _ = bcb_decode(bosch_xor(body))
         if len(plain) != self.dl["size"]:
             raise Nrc(0x37, 0x72)
         a = self.dl["addr"] - self.base
-        self.mem[a:a + len(plain)] = plain
+        old = self.mem[a:a + len(plain)]
+        new = bytes(x & y for x, y in zip(old, plain))      # AMD: nur 1 -> 0
+        self.mem[a:a + len(plain)] = new
+        if new != plain:
+            raise Nrc(0x37, 0x72)
 
     def _checksum(self, data):
         return zlib.crc32(data) & 0xFFFF

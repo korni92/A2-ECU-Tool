@@ -101,19 +101,47 @@ Prüfsummen über `me7checksum.py` (nur Multipoint-Block); ME7Sum ist optional u
 |---|---|---|
 | SGO-Format | 0x01, byte-genau | 0x11 (BCB + GEHEIM), byte-genau an ME7.1.1-SGO |
 | Blockprüfsumme | 16-Bit-Bytesumme | untere 16 Bit CRC32 |
-| Seed/Key | SA2 = Bootloader-Routine 0x1612 | SA2 = med7diag compute_key, Konstante im Bootbereich |
-| Löschen/Prüfen | 31 C4 / 31 C5, Formate aus dem Bootloader | C4/C5 im Bootbereich gefunden, Parameter angenommen |
-| Download | 34 Adr 01 Größe → 74 C8, Strom = SGO | Format 0x11 angenommen |
+| Seed/Key | SA2 = Bootloader-Routine 0x1612 | SA2 = med7diag compute_key, Konstante im Bootbereich (erprobt beim Lesen) |
+| Löschen/Prüfen | 31 C4 / 31 C5, Formate aus dem Bootloader | aus dem Bootloader-Code: C4 = 14 Byte mit 6 Byte Kennung, Sektorgrenzen, 33 C4 → 7F 23 solange es läuft; C5 = CRC32 (untere 16 Bit) |
+| Download | 34 Adr 01 Größe → 74 C8, Strom = SGO | aus dem Code: 34 Adr 11 Größe → 74 FB, Strom = SGO (Text, 01, BCB XOR GEHEIM) |
 | Lesen über OBD | 35 im Bootloader, 58 Byte je Block | med7diag RequestUpload, funktioniert (setzt Flag) |
-| Schreiben über OBD | SGO | gesperrt – nur Bootmode |
-| Blockaufteilung | aus Original-SGO | **offen**: SGO wird mit `--experimentell` neu erzeugt |
+| Schreiben über OBD | SGO | **belegt** am Teststeuergerät (29.11.2026): 2 Blöcke, ~25 min, Rückleseprobe identisch |
+| Blockaufteilung | aus Original-SGO | aus den Löschregeln: 0x810000–0x81FFFF und 0x820000–0x8FFFFF (keine Original-SGO) |
 | Interne Prüfsumme | ROM-Wortsumme, eingebaut | Multipoint über me7checksum.py |
 | Bootmode | – | ME7BootTool lesen/schreiben (kompletter Flash), mit Rückleseprobe |
 
 Offen und erst am Steuergerät zu klären:
 - Springt die 4MV-Anwendung bei `10 85` sauber in den Bootloader? `a2tool` baut die Verbindung bei Bedarf einmal neu auf.
 - Erwartet der Bootloader KWP-Header mit Adressen? Standard ist der kurze Header, sonst `--adressiert` (0x10/0xF1).
-- MED7: Blockaufteilung, Parameter von C4/C5, Verhalten der Wegfahrsperre in der Programmier-Session.
+- MED7: Schnelleres Flashen mit `--blockgroesse 250` (Bootloader meldet 74 FB) ist noch nicht am Gerät erprobt.
+
+### MED7: SGO aus einem Dump bauen und über OBD flashen
+
+```
+a2tool import bad_test flash_obd_full.bin             # o1
+a2tool import bad_test 022906032LP_2569.sgo           # Bosch-SGO nur als Vorlage (Kopf, SA2)
+a2tool stand neu bad_test obd_original --basis o1
+a2tool stand sgo bad_test obd_original
+a2tool obd flashen bad_test obd_original --trocken
+a2tool obd flashen bad_test obd_original --port /dev/ttyUSB0
+a2tool obd lesen bad_test --port /dev/ttyUSB0          # danach zuruecklesen und vergleichen
+```
+
+Eine fertige SGO-Datei geht auch direkt: `a2tool obd flashen bad_test --sgo datei.sgo --port ...`
+(GUI: „SGO-Datei …“). Sie wird unverändert abgelegt, als Stand über das Flash-Original gelegt und vor dem
+Schreiben wie jeder Stand geprüft (Rückweg, Blockprüfsummen, interne Prüfsumme).
+
+Die Rückleseprobe (`--pruefen`, GUI-Haken „danach zurücklesen“) ist optional und standardmäßig aus:
+jeder Login im MED7-Bootloader – Lesen wie Flashen – zählt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7.
+Sinnvoll ist sie vor allem, wenn eine SGO aus einem anderen Softwarestand gebaut wurde.
+
+Abschluss wie ein offizieller Tester: Der MED7-Bootloader schließt eine Programmierung bei der dritten
+erfolgreichen Ergebnisabfrage `33 C5` einer Sitzung ab (ROMSYS-Prüfung, dann EEPROM 0x1E8 = 00 und
+Zähler 0x1EA + 1). a2tool sendet nach dem letzten Block die fehlende Abfrage automatisch
+(abschaltbar mit `--ohne-abschluss`). Ein späterer Login – auch zum Lesen – setzt 0x1E8 Bit 7 wieder.
+
+Der Bootloader schreibt beim Löschen eine 6-Byte-Kennung (a2tool: `A2ECU\x01`) ins EEPROM und führt
+Flash-Flag/Zähler. Vorher EEPROM sichern, wenn es unberührt bleiben soll.
 
 ## Dateien
 

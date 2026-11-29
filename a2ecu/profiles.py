@@ -25,6 +25,10 @@ class Profile:
     rom_checksum: str          # "4mv" | "me7" | ""
     obd_write: bool = True     # SGO-Flashen ueber OBD erlaubt
     obd_read_via: str = "vag"  # "vag" (a2ecu.flash) | "med7diag"
+    obd_write_experimental: bool = False   # OBD-Schreiben nur mit --experimentell (Fallnetz Bootmode)
+    sgo_layout: tuple = ()     # Blockaufteilung fuer selbst erzeugte SGOs: ((start, ende), ...)
+    busy_nrcs: tuple = (0x21,)  # NRCs, bei denen 33 C4/C5 wiederholt wird
+    abschluss_c5: int = 0      # Abschluss-Schritt: nach je n erfolgreichen 33 C5 einer Sitzung (0 = keiner)
     notes: list = field(default_factory=list)
 
 
@@ -55,20 +59,47 @@ PROFILES = {
         image_base=0x800000, image_size=0x100000, endian="little",
         eeprom="95040 (512 Byte)", sgo_format=0x11,
         protected=(0x800000, 0x80FFFF),
-        obd_flash="nicht vorgesehen - Schreiben nur im Bootmode",
+        obd_flash="belegt (Teststeuergeraet 036906013F 4628, 29.11.2026: SGO mit 2 Bloecken geflasht, "
+                  "Rueckleseprobe ueber OBD identisch, Steuergeraet startet)",
         obd_read="belegt (med7diag: Programmier-Session, Login, RequestUpload 0x35; Wegfahrsperre muss "
                  "authentifiziert sein; setzt Flash-Flag und Zaehler im EEPROM 0x1E8/0x1E9)",
         kline_addresses=(0x11, 0x01),
-        erase_fingerprint=False, transfer_chunk=128,
-        bootmode="ME7BootTool", rom_checksum="me7", obd_write=False, obd_read_via="med7diag",
+        erase_fingerprint=True, transfer_chunk=128,
+        bootmode="ME7BootTool", rom_checksum="me7", obd_write=True, obd_read_via="med7diag",
+        sgo_layout=((0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)),
+        busy_nrcs=(0x21, 0x23), abschluss_c5=3,
         notes=[
             "Bootmode lesen und schreiben am Teststeuergeraet erprobt (med7toolbox).",
             "OBD-Lesen per RequestUpload erprobt, byte-gleich zum Bootmode-Dump.",
             "Pruefsummen: Multipoint-Block per me7checksum.py (an 2 Images bestaetigt).",
             "Bootmode: ME7BootTool -readextflash / -writeextflash me7 (AM29F800BB, Bottom Boot).",
             "Seed/Key: SA2 wie ME7 (0x5FBD5DBD, 5 Runden) - Konstante im Bootbereich 0x443C/0x95F6.",
-            "Routinen C4/C5 werden im Bootbereich verglichen (0xA2EE/0xA2F4).",
-            "Ohne echte MED7-SGO ist die Blockaufteilung nicht belegt; OBD-Flashen ist gesperrt.",
+            "Bootloader (aus dem Code, Programmier-Routinen laufen aus RAM 0x38xxxx, Kopie im Flash ab 0x5DE6):",
+            "  31 C4: genau 14 Byte = Start(3) Ende(3) + 6 Byte Kennung (nicht alle 0, wird ins EEPROM "
+            "0x1E0/0x1F0 geschrieben); Antwort 71 C4 sofort, Ergebnis 33 C4 (7F 33 23 = laeuft noch).",
+            "  Loeschbereich: Start = Sektoranfang, Ende+1 = Sektoranfang (Tabelle 0x806242, 29F800BB). "
+            "0x810000-0x81FFFF eigener Weg (sichert 0x818000-0x81818E nach 0x80FC00); "
+            "ab 0x820000 nur, wenn der Kopf bei 0x808000 gueltig ist. 0x810000-0x8FFFFF in EINEM Auftrag "
+            "wird abgelehnt.",
+            "  34: Adresse 0x800000-0x8FFFFF, Format mit Kompression UND Verschluesselung (0x11), "
+            "Antwort 74 FB.",
+            "  36: Strom wie in der SGO: Text bis 0x1A, Versionsbyte 01, BCB-Token XOR 'GEHEIM'; "
+            "7F 36 78 waehrend der Verarbeitung.",
+            "  31 C5: genau 10 Byte = Start(3) Ende(3) Summe(2); Summe = untere 16 Bit CRC32.",
+            "Am Geraet erprobt (29.11.2026, Protokoll 20261129_173341_obd_flashen.jsonl): Login, "
+            "Loeschen 0x810000-0x81FFFF ~1 s und 0x820000-0x8FFFFF ~8 s (dazwischen 7F 33 23), "
+            "34 -> 74 FB, 6702 x 36 mit 128 Byte je ~0,22 s, 37 -> 77, 31 C5 -> 73 C5 00 "
+            "(Block 2 nach ~15 s). Download gesamt ~25 min; Rueckleseprobe 35 -> 75 FB, 250 Byte je Block, ~24 min.",
+            "EEPROM 0x1E0-0x1EF (Kopie 0x1F0, Seitensumme 0x1EE): 0x1E2 = 6-Byte-Kennung aus 31 C4; "
+            "0x1E8 Flags (Bit 7 = Login im Bootloader, Bit 0/2 = Loeschen/Programmieren unvollstaendig, "
+            "Bit 1 = Pruefsumme falsch); 0x1E9 = Zaehler der Logins im Bootloader (jedes Lesen UND "
+            "Flashen, bleibt bei FF stehen); 0x1EA = Zaehler abgeschlossener Programmierungen. "
+            "Bit 7 und 0x1EA aendert nur der Abschluss-Schritt (Code 0xA4B8): jede erfolgreiche 33-C5-Abfrage "
+            "zaehlt [1BB5] hoch; steht er bei 2, prueft die naechste die ROMSYS-Summe (wie beim Start) und "
+            "setzt bei Erfolg 0x1E8 = 0, 0x1EA +1, EEPROM speichern. Nicht nach einem Upload (0x35) in derselben "
+            "Sitzung. a2ecu fragt deshalb nach dem letzten Block so oft nach, bis 3 Abfragen erreicht sind.",
+            "  Nach dem Neustart prueft der Bootloader die ROMSYS-Seitensumme (Kopf 0x808000) und "
+            "startet erst dann die Anwendung.",
         ]),
     "me7": Profile(
         key="me7", title="Bosch ME7.1.1 (Referenz A3 3.2 DQ)",

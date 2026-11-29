@@ -50,6 +50,11 @@ class TestKern(unittest.TestCase):
             f.check_range(0x3000, 0x7FFFF)
 
 
+def _lies(path):
+    with open(path, "rb") as f:
+        return f.read()
+
+
 def _bin(tmp, name, data):
     path = os.path.join(tmp, name)
     with open(path, "wb") as f:
@@ -106,6 +111,72 @@ class TestPruefsummenPolitik(unittest.TestCase):
             self.assertEqual(k["aenderungen"][0]["geaenderte_bytes"], 2)
 
 
+class TestMed7Bootloader(unittest.TestCase):
+    """Regeln des MED7-Bootloaders (aus dem Code) im Simulator."""
+
+    def setUp(self):
+        img = bytearray(random.Random(4).getrandbits(8) for _ in range(0x100000))
+        self.ecu = sim.SimBosch(img)
+        self.f = flash.VagFlasher(self.ecu, profiles.get("med7"), status=lambda s: None)
+        self.f.programming_session()
+        self.f.login(sa2.SA2_ME7)
+
+    def test_loeschen_braucht_kennung(self):
+        with self.assertRaises(flash.Nrc) as c:
+            self.ecu.request(bytes([0x31, 0xC4, 0x82, 0, 0, 0x8F, 0xFF, 0xFF]))
+        self.assertEqual(c.exception.nrc, 0x10)
+        with self.assertRaises(flash.Nrc) as c:
+            self.ecu.request(bytes([0x31, 0xC4, 0x82, 0, 0, 0x8F, 0xFF, 0xFF]) + bytes(6))
+        self.assertEqual(c.exception.nrc, 0x33)
+
+    def test_loeschbereiche(self):
+        self.f.erase(0x810000, 0x81FFFF, b"A2ECU\x01")
+        self.f.erase(0x820000, 0x8FFFFF, b"A2ECU\x01")
+        self.assertEqual(bytes(self.ecu.mem[0x20000:]), b"\xff" * 0xE0000)
+        for a, e in ((0x810000, 0x8FFFFF), (0x810000, 0x8DFFFF), (0x821000, 0x8FFFFF)):
+            with self.assertRaises(flash.Nrc, msg=f"{a:X}-{e:X}") as c:
+                self.f.erase(a, e, b"A2ECU\x01")
+            self.assertEqual(c.exception.nrc, 0x10)
+
+    def test_datensektor_behaelt_sicherung(self):
+        keep = bytes(self.ecu.mem[0x18000:0x1818F])
+        self.f.erase(0x810000, 0x81FFFF, b"A2ECU\x01")
+        self.assertEqual(bytes(self.ecu.mem[0x18000:0x1818F]), keep)
+        self.assertEqual(self.ecu.mem[0x10000:0x18000], b"\xff" * 0x8000)
+
+    def _zwei_pruefungen(self):
+        import zlib
+        for a, e in ((0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)):
+            cs = zlib.crc32(bytes(self.ecu.mem[a - 0x800000:e - 0x800000 + 1])) & 0xFFFF
+            self.f.check(a, e, cs)
+
+    def test_abschluss_wie_offiziell(self):
+        self.assertEqual(self.ecu.eeprom[0x1E8], 0x80)            # Login setzt Bit 7
+        self._zwei_pruefungen()
+        self.assertEqual(self.ecu.eeprom[0x1E8], 0x80)            # 2 Abfragen reichen nicht
+        self.assertEqual(self.f.finish(), 1)
+        self.assertEqual(self.ecu.eeprom, {0x1E8: 0x00, 0x1E9: 0x07, 0x1EA: 0x02})
+
+    def test_abschluss_romsys_falsch(self):
+        self.ecu.romsys_ok = False
+        self._zwei_pruefungen()
+        self.f.finish()
+        self.assertEqual(self.ecu.eeprom[0x1E8], 0x80)
+        self.assertEqual(self.ecu.eeprom[0x1EA], 0x01)
+
+    def test_abschluss_abschaltbar(self):
+        self.f.abschluss = False
+        self._zwei_pruefungen()
+        self.assertEqual(self.f.finish(), 0)
+        self.assertEqual(self.ecu.eeprom[0x1E8], 0x80)
+
+    def test_download_format(self):
+        with self.assertRaises(flash.Nrc) as c:
+            self.ecu.request(bytes([0x34, 0x82, 0, 0, 0x00, 0x0E, 0, 0]))
+        self.assertEqual(c.exception.nrc, 0x40)
+        self.assertEqual(self.ecu.request(bytes([0x34, 0x82, 0, 0, 0x11, 0x0E, 0, 0])), b"\x74\xfb")
+
+
 DATEN = os.environ.get("A2ECU_TESTDATEN")
 
 
@@ -134,6 +205,50 @@ class TestEchteDateien(unittest.TestCase):
                 e = sim.Sim4MV(bytearray(g.read_original(recs[1]["id"])))
                 flash.VagFlasher(e, g.profile, status=lambda s: None).flash_sgo(new)
                 self.assertEqual(bytes(e.mem[0x4000:]), g.stand_image(g.stand(s["id"]))[0x4000:])
+
+    def test_med7_sgo_aus_dump_trocken(self):
+        dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                 if f.lower().endswith(".bin") and os.path.getsize(os.path.join(DATEN, f)) == 0x100000
+                 and b"MED7" in _lies(os.path.join(DATEN, f))]
+        vorlage = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                   if f.lower().endswith(".sgo") and profiles.guess_from_sgo(sgo.Sgo.load(os.path.join(DATEN, f))) != "4mv"]
+        if not dumps or not vorlage:
+            self.skipTest("kein MED7-Dump oder keine Bosch-SGO als Vorlage")
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            (o,) = g.importieren(dumps[0], "flash")
+            g.importieren(vorlage[0])
+            s = g.stand_neu("orig", o["id"])
+            _, new = g.stand_sgo(s, experimentell_ok=True)
+            self.assertEqual([(b.start, b.end) for b in new.blocks], [(0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)])
+            img = g.stand_image(g.stand(s["id"]))
+            e = sim.SimBosch(bytearray(img))
+            flash.VagFlasher(e, g.profile, status=lambda s: None).flash_sgo(new)
+            self.assertEqual(bytes(e.mem), img)
+            self.assertEqual(e.fingerprints, [b"A2ECU\x01"] * 2)
+            self.assertEqual(e.eeprom[0x1E8], 0x00)                  # Abschluss erreicht
+            self.assertEqual(e.eeprom[0x1EA], 0x02)
+
+    def test_med7_sgo_datei_direkt(self):
+        dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                 if f.lower().endswith(".bin") and os.path.getsize(os.path.join(DATEN, f)) == 0x100000
+                 and b"MED7" in _lies(os.path.join(DATEN, f))]
+        vorlage = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                   if f.lower().endswith(".sgo") and profiles.guess_from_sgo(sgo.Sgo.load(os.path.join(DATEN, f))) != "4mv"]
+        if not dumps or not vorlage:
+            self.skipTest("kein MED7-Dump oder keine Bosch-SGO als Vorlage")
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "a", "med7")
+            (o,) = g.importieren(dumps[0], "flash")
+            g.importieren(vorlage[0])
+            path, _ = g.stand_sgo(g.stand_neu("orig", o["id"]), experimentell_ok=True)
+            h = werkstatt.Geraet.anlegen(root, "b", "med7")
+            h.importieren(dumps[0], "flash")
+            st = h.stand_aus_sgo(path)
+            self.assertEqual(st["sha256"], o["sha256"])            # Dump + SGO-Bloecke = Dump
+            self.assertEqual(st["sgo"]["sha256"], werkstatt.sha256(_lies(path)))
+            self.assertTrue(st["pruefsumme"]["ok"])
+            self.assertEqual(h.stand_aus_sgo(path)["id"], st["id"])  # kein zweiter Stand
 
     def test_me7_multipoint(self):
         dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))

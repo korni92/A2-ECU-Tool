@@ -302,6 +302,57 @@ class Geraet:
         if off < 0 or off + n > self.profile.image_size:
             raise WerkstattError(f"Aenderung bei Offset 0x{off:X} ausserhalb des Images")
 
+    def sgo_bild(self, path):
+        """Was nach dem Flashen dieser SGO im Steuergeraet steht: vollstaendiges Flash-Original
+        (falls vorhanden) mit den SGO-Bloecken darueber. Gibt (image, sgo, rohdaten) zurueck."""
+        with open(path, "rb") as f:
+            raw = f.read()
+        if raw[:17] != sgomod.MAGIC:
+            raise WerkstattError(f"{os.path.basename(path)} ist keine SGO-Datei")
+        x = sgomod.Sgo.parse(raw)
+        p = self.profile
+        if profiles.guess_from_sgo(x) != p.key:
+            raise WerkstattError(f"SGO {x.name} passt nicht zum Profil {p.key}")
+        for b in x.blocks:
+            if b.start < p.image_base or b.end >= p.image_base + p.image_size:
+                raise WerkstattError(f"SGO-Block 0x{b.start:06X}-0x{b.end:06X} liegt ausserhalb des Flashs")
+            if not (b.erase[1] < p.protected[0] or b.erase[0] > p.protected[1]):
+                raise WerkstattError(f"SGO-Block 0x{b.start:06X}-0x{b.end:06X} beruehrt den Bootbereich - "
+                                     "ueber OBD nicht erlaubt")
+        full = [o for o in self.flash_originale() if o["art"] == "flash"]
+        img = bytearray(self.read_original(full[0]["id"]) if full else b"\xff" * p.image_size)
+        for b in x.blocks:
+            o = b.start - p.image_base
+            img[o:o + b.size] = x.plain(b)
+        return bytes(img), x, raw
+
+    def stand_aus_sgo(self, path, notiz=""):
+        """Legt fuer eine fertige SGO-Datei einen Stand an (oder findet ihn wieder).
+        Die SGO wird unveraendert uebernommen, nicht neu gebaut."""
+        img, x, raw = self.sgo_bild(path)
+        h_img, h_raw = sha256(img), sha256(raw)
+        for st in self.staende():
+            if st["sha256"] == h_img and (st.get("sgo") or {}).get("sha256") == h_raw:
+                return st
+        recs = self.importieren(path, notiz=notiz or "zum Flashen")
+        full = [o for o in self.flash_originale() if o["art"] == "flash"]
+        basis = full[0]["id"] if full else recs[-1]["id"]
+        base = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.splitext(os.path.basename(path))[0])[:40]
+        name, i = f"sgo_{base}", 1
+        while any(st["name"] == name for st in self.staende()):
+            i += 1
+            name = f"sgo_{base}_{i}"
+        ch = [{"art": "sgo", "quelle": os.path.basename(path), "sha256_quelle": h_raw,
+               "bloecke": [[f"0x{b.start:06X}", f"0x{b.end:06X}"] for b in x.blocks]}]
+        st = self._stand_speichern(name, basis, img, ch, notiz or f"SGO-Datei {os.path.basename(path)}")
+        fn = f"{st['ordner']}.sgo"
+        with open(os.path.join(self.root, "staende", st["ordner"], fn), "wb") as f:
+            f.write(raw)
+        st["sgo"] = {"datei": fn, "vorlage": recs[0]["id"], "art": "SGO-Datei unveraendert", "sha256": h_raw,
+                     "bloecke": [[f"0x{b.start:06X}", f"0x{b.end:06X}", f"{b.checksum:04X}"] for b in x.blocks]}
+        self._save_stand(st)
+        return st
+
     def stand_sgo(self, s, vorlage_id=None, experimentell_ok=False):
         img = self.stand_image(s)
         v = self.original(vorlage_id) if vorlage_id else self.sgo_vorlage()
@@ -310,21 +361,26 @@ class Geraet:
         tmpl = sgomod.Sgo.parse(self.read_original(v["id"]))
         p = self.profile
         prot_hit = [b for b in tmpl.blocks if not (b.erase[1] < p.protected[0] or b.erase[0] > p.protected[1])]
+        layout_belegt = bool(p.sgo_layout) and p.obd_write and p.obd_flash.startswith("belegt")
         if prot_hit or profiles.guess_from_sgo(tmpl) != p.key:
-            if not experimentell_ok:
+            if not (experimentell_ok or layout_belegt):
                 raise WerkstattError("Vorlage passt nicht zur Blockaufteilung dieses Profils (fremde SGO oder "
                                      "Bootbereich). Mit --experimentell wird eine neue Aufteilung erzeugt.")
-            start = p.protected[1] + 1
-            data_start = p.image_base + p.image_size - 0x20000
-            blocks = [(start, img[start - p.image_base:data_start - p.image_base], p.sgo_format),
-                      (data_start, img[data_start - p.image_base:], p.sgo_format)]
+            if p.sgo_layout:
+                layout = p.sgo_layout
+            else:
+                start = p.protected[1] + 1
+                data_start = p.image_base + p.image_size - 0x20000
+                layout = ((start, data_start - 1), (data_start, p.image_base + p.image_size - 1))
+            blocks = [(a, img[a - p.image_base:e - p.image_base + 1], p.sgo_format) for a, e in layout]
             name, version = tmpl.name, tmpl.version or "0000"
             if profiles.guess_from_sgo(tmpl) != p.key:
                 m = re.search(rb"(0\d\d906\d\d\d[A-Z]{0,2})\s+ME?D?7[\d.]*\s+(\d{4})", img)
                 name, version = ((f"{m.group(1).decode()}_{m.group(2).decode()}.sgm", m.group(2).decode()) if m
                                  else (f"{self.name}_{s['name']}.sgm", "0000"))
             new = sgomod.synthesize(tmpl, name, version, blocks)
-            art = "neu erzeugt (EXPERIMENTELL)"
+            art = ("neu erzeugt (Aufteilung am Geraet belegt)" if p.sgo_layout and layout_belegt
+                   else "neu erzeugt (EXPERIMENTELL)")
         else:
             new = tmpl.rebuild(img, p.image_base, sgomod.default_block_checksum)
             art = "aus Vorlage"
