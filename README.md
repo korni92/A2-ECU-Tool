@@ -9,6 +9,24 @@ Diese beiden Dateien bleiben unverändert.
 an einem echten Steuergerät aber noch nicht.** Erste Versuche nur am Teststeuergerät und mit
 geprüftem Rückweg.
 
+## Windows / Sprache (Deutsch, English)
+
+**Windows:** Python 3.11 oder neuer von python.org installieren (bei der Installation „tcl/tk“ und „Add python.exe to
+PATH“ anhaken), dann im Programmordner `py -m pip install pyserial`. Für den Bootmode zusätzlich
+`git clone https://github.com/EcuProg7/C167BootTool.git` in den Programmordner. Start per Doppelklick auf
+`A2-ECU-Tool.bat`. Der Port heißt dort `COM3` o. ä. Wichtig für die K-Line mit FTDI-Kabel: Geräte-Manager →
+Anschlüsse → COMx → Eigenschaften → Anschlusseinstellungen → Erweitert → Wartezeit (Latency Timer) = **1 ms**
+(Standard 16 ms); „Umgebung“ zeigt den aktuellen Wert. `obd lesen --via23` (med7diag direkt) gibt es unter Windows nicht.
+
+**Sprache:** Auswahl oben rechts in der GUI (Deutsch/English), gemerkt in `~/.a2ecu.json`; gilt auch für die
+Kommandozeile (oder `A2ECU_SPRACHE=en`). Übersetzt werden Oberfläche und Ausgabe über das Wörterbuch
+`a2ecu/sprache_en.py`; fehlt ein Eintrag, erscheint der deutsche Text. Neue Texte nur dort ergänzen.
+
+**Windows (English):** install Python 3.11+ from python.org (tick "tcl/tk" and "Add python.exe to PATH"), run
+`py -m pip install pyserial` in the program folder, for boot mode also clone C167BootTool into it, then start
+`A2-ECU-Tool.bat`. Ports are `COMx`. For the FTDI K-Line cable set the Latency Timer to 1 ms (Device Manager →
+Ports → COMx → Properties → Port Settings → Advanced). Language: selector at the top right of the GUI.
+
 ## Installation
 
 ```

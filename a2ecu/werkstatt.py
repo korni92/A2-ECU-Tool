@@ -39,7 +39,7 @@ class Geraet:
         self.meta_path = os.path.join(self.root, "geraet.json")
         if not os.path.exists(self.meta_path):
             raise WerkstattError(f"Geraet {name!r} nicht angelegt ({self.root})")
-        with open(self.meta_path) as f:
+        with open(self.meta_path, encoding="utf-8") as f:
             self.meta = json.load(f)
         self.profile = profiles.get(self.meta["profil"])
 
@@ -56,19 +56,19 @@ class Geraet:
             os.makedirs(os.path.join(d, sub), exist_ok=True)
         meta = {"name": name, "profil": profil, "notiz": notiz, "angelegt": now(),
                 "originale": [], "im_steuergeraet": None}
-        with open(os.path.join(d, "geraet.json"), "w") as f:
+        with open(os.path.join(d, "geraet.json"), "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=2, ensure_ascii=False)
         return cls(root, name)
 
     def save(self):
         tmp = self.meta_path + ".tmp"
-        with open(tmp, "w") as f:
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(self.meta, f, indent=2, ensure_ascii=False)
         os.replace(tmp, self.meta_path)
 
     def verlauf(self, **rec):
         rec = {"zeit": now(), **rec}
-        with open(os.path.join(self.root, "protokoll", "verlauf.jsonl"), "a") as f:
+        with open(os.path.join(self.root, "protokoll", "verlauf.jsonl"), "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
 
     def protokoll_pfad(self, art):
@@ -164,7 +164,7 @@ class Geraet:
         for n in sorted(os.listdir(d)):
             p = os.path.join(d, n, "stand.json")
             if os.path.exists(p):
-                with open(p) as f:
+                with open(p, encoding="utf-8") as f:
                     out.append(json.load(f))
         return out
 
@@ -285,7 +285,7 @@ class Geraet:
                "notiz": notiz, "aenderungen": aenderungen, "pruefsumme": cs_info,
                "bootbereich_abweichend": boot,
                "sha256": sha256(bytes(img)), "sgo": None, "geflasht": []}
-        with open(os.path.join(d, "stand.json"), "w") as f:
+        with open(os.path.join(d, "stand.json"), "w", encoding="utf-8") as f:
             json.dump(rec, f, indent=2, ensure_ascii=False)
         self.verlauf(aktion="stand_neu", id=sid, name=name, basis=basis, sha256=rec["sha256"],
                      pruefsumme_ok=cs_info["ok"], bootbereich=boot)
@@ -427,7 +427,7 @@ class Geraet:
         return self.stand(st["id"])
 
     def _save_stand(self, s):
-        with open(os.path.join(self.root, "staende", s["ordner"], "stand.json"), "w") as f:
+        with open(os.path.join(self.root, "staende", s["ordner"], "stand.json"), "w", encoding="utf-8") as f:
             json.dump(s, f, indent=2, ensure_ascii=False)
 
     def merke_geflasht(self, s, methode, ergebnis, protokoll, unveraendert=False):
