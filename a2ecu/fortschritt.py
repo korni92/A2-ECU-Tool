@@ -84,13 +84,13 @@ class Plan:
             self.out(f"  [Abbruch] {text}".rstrip())
 
 
-def plan_sgo(sgo, profile, sec_per_byte=None, blocks=None, abschluss=True):
+def plan_sgo(sgo, profile, sec_per_byte=None, blocks=None, abschluss=True, extra=()):
     """Schritte fuer das Flashen einer SGO (Gewichte = geschaetzte Sekunden)."""
     chunk = profile.transfer_chunk
     spb = sec_per_byte or (0.289 / 250 if chunk >= 200 else 0.219 / 128)
     sel = [b for b in sgo.blocks if blocks is None or b.start in blocks]
     n = len(sel)
-    steps = [("Verbindung und Programmier-Session", 3), ("Login (Seed/Key)", 1)]
+    steps = [("Verbindung und Programmier-Session", 3), ("Login (Seed/Key)", 1)] + list(extra)
     for k, b in enumerate(sel, 1):
         kb = b.size // 1024
         steps += [(f"Block {k}/{n}: Loeschen 0x{b.erase[0]:06X}-0x{b.erase[1]:06X}", 1 + b.size / 0x10000 * 0.6),

@@ -196,6 +196,8 @@ class SimBosch(_SimBase):
             return r
         if d[:1] == b"\x35" and self.logged_in:
             self.uploaded = True
+        if d[:1] == b"\x37" and self.ul is not None:     # Code 0xBB9A: Upload beendet
+            self.uploaded = False
         if d[:1] == b"\x33" and self.logged_in:
             self.calls.append(d[:8])
             return self._result(d[1])

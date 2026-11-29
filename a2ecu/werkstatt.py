@@ -355,6 +355,11 @@ class Geraet:
 
     def stand_sgo(self, s, vorlage_id=None, experimentell_ok=False):
         img = self.stand_image(s)
+        new, art, v = self.sgo_bauen(img, f"{self.name}_{s['name']}", vorlage_id, experimentell_ok)
+        return self._sgo_ablegen(s, new, art, v)
+
+    def sgo_bauen(self, img, name_hint, vorlage_id=None, experimentell_ok=False):
+        """SGO fuer ein Image bauen (Vorlage: importierte SGO). Gibt (sgo, art, vorlage-record) zurueck."""
         v = self.original(vorlage_id) if vorlage_id else self.sgo_vorlage()
         if v is None:
             raise WerkstattError("Keine SGO-Vorlage importiert")
@@ -377,7 +382,7 @@ class Geraet:
             if profiles.guess_from_sgo(tmpl) != p.key:
                 m = re.search(rb"(0\d\d906\d\d\d[A-Z]{0,2})\s+ME?D?7[\d.]*\s+(\d{4})", img)
                 name, version = ((f"{m.group(1).decode()}_{m.group(2).decode()}.sgm", m.group(2).decode()) if m
-                                 else (f"{self.name}_{s['name']}.sgm", "0000"))
+                                 else (f"{name_hint}.sgm", "0000"))
             new = sgomod.synthesize(tmpl, name, version, blocks)
             art = ("neu erzeugt (Aufteilung am Geraet belegt)" if p.sgo_layout and layout_belegt
                    else "neu erzeugt (EXPERIMENTELL)")
@@ -389,6 +394,9 @@ class Geraet:
             o = b.start - p.image_base
             if bytes(back[o:o + b.size]) != img[o:o + b.size]:
                 raise WerkstattError("Gegenprobe der SGO fehlgeschlagen")
+        return new, art, v
+
+    def _sgo_ablegen(self, s, new, art, v):
         fn = f"{s['ordner']}.sgo"
         path = os.path.join(self.root, "staende", s["ordner"], fn)
         with open(path, "wb") as f:
@@ -397,6 +405,21 @@ class Geraet:
                     "bloecke": [[f"0x{b.start:06X}", f"0x{b.end:06X}", f"{b.checksum:04X}"] for b in new.blocks]}
         self._save_stand(s)
         return path, new
+
+    def stand_mit_sgo(self, name, basis, img, aenderungen, notiz, new, art, v):
+        """Stand aus einem fertigen Image samt bereits gebauter SGO ablegen (BIN ueber OBD)."""
+        h_img, h_sgo = sha256(bytes(img)), sha256(new.raw)
+        for st in self.staende():
+            if st["sha256"] == h_img and (st.get("sgo") or {}).get("sha256") == h_sgo:
+                return st
+        base = re.sub(r"[^A-Za-z0-9_.-]", "_", name)[:48] or "stand"
+        name, i = base, 1
+        while any(st["name"] == name for st in self.staende()):
+            i += 1
+            name = f"{base}_{i}"
+        st = self._stand_speichern(name, basis, bytes(img), aenderungen, notiz)
+        self._sgo_ablegen(st, new, art, v)
+        return self.stand(st["id"])
 
     def _save_stand(self, s):
         with open(os.path.join(self.root, "staende", s["ordner"], "stand.json"), "w") as f:

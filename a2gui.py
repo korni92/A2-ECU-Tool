@@ -322,6 +322,70 @@ class NewStandDialog(Dialog):
         self.destroy()
 
 
+class BinObdDialog(Dialog):
+    """Expertenweg: komplette BIN ueber OBD."""
+
+    def __init__(self, master, geraet: Geraet):
+        super().__init__(master, f"BIN ueber OBD (Experte) - {geraet.name}")
+        self.g = geraet
+        p = geraet.profile
+        b = self.body
+        ttk.Label(b, text="Komplette BIN ueber OBD flashen. Der Bootbereich wird nie geschrieben. Inhalt und "
+                          "Pruefsummen verantwortest du selbst.", foreground="#b36b00", wraplength=560,
+                  justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
+        ttk.Label(b, text="BIN-Datei:").grid(row=1, column=0, sticky="w", pady=(8, 0))
+        self.datei = tk.StringVar()
+        ttk.Entry(b, textvariable=self.datei, width=50).grid(row=1, column=1, sticky="we", pady=(8, 0))
+        ttk.Button(b, text="...", width=3, command=lambda: self.datei.set(
+            filedialog.askopenfilename(parent=self, title="Komplette BIN", filetypes=[("BIN", "*.bin *.BIN *.ori"),
+                                                                                    ("alle", "*")]) or self.datei.get())
+        ).grid(row=1, column=2, pady=(8, 0))
+        ia, ie = p.ident_bereich or (0, 0)
+        idf = ttk.LabelFrame(b, text=f"Ident-Bereich 0x{ia:06X}-0x{ie:06X} (Seriennummer/Ident, bleibt beim Flashen)",
+                             padding=6)
+        idf.grid(row=2, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        self.ident = tk.StringVar(value="geraet")
+        ttk.Radiobutton(idf, text="aus dem Steuergeraet lesen (im selben Login, empfohlen)", value="geraet",
+                        variable=self.ident).pack(anchor="w")
+        has_org = any(o["art"] == "flash" for o in geraet.flash_originale())
+        r = ttk.Radiobutton(idf, text="aus dem Original-Dump dieses Steuergeraets", value="original",
+                            variable=self.ident)
+        r.pack(anchor="w")
+        if not has_org:
+            r.state(["disabled"])
+        ttk.Label(idf, text="Ident aus der BIN uebernehmen geht ueber OBD nicht (der Bootloader stellt ihn aus seiner "
+                            "Sicherung wieder her) - dafuer: Bootmode, BIN-Datei.", foreground="gray",
+                  wraplength=540, justify="left").pack(anchor="w")
+        pf = ttk.LabelFrame(b, text="Wenn Multipoint- oder ROMSYS-Pruefsumme nicht stimmt", padding=6)
+        pf.grid(row=3, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        self.pol = tk.StringVar(value="abbrechen")
+        for v, t in (("abbrechen", "abbrechen, vor dem Loeschen (Steuergeraet bleibt unveraendert)"),
+                     ("korrigieren", "korrigieren (ROMSYS-Ausgleichswort im Programm, dann Multipoint)"),
+                     ("ohne", "ohne Korrektur flashen")):
+            ttk.Radiobutton(pf, text=t, value=v, variable=self.pol).pack(anchor="w")
+        self.msg = ttk.Label(b, text="", foreground="red")
+        self.msg.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        b.columnconfigure(1, weight=1)
+        f = ttk.Frame(self, padding=(10, 0, 10, 10))
+        f.pack(fill="x")
+        ttk.Button(f, text="Flashen ...", command=lambda: self.done(False)).pack(side="right")
+        ttk.Button(f, text="Trockenlauf", command=lambda: self.done(True)).pack(side="right", padx=6)
+        ttk.Button(f, text="Abbrechen", command=self.destroy).pack(side="right")
+
+    def done(self, trocken):
+        d = self.datei.get().strip()
+        if not os.path.isfile(d):
+            self.msg.config(text="BIN-Datei waehlen")
+            return
+        try:
+            self.g._load_foreign(d)
+        except (WerkstattError, ValueError) as e:
+            self.msg.config(text=str(e))
+            return
+        self.result = (d, self.ident.get(), self.pol.get(), trocken)
+        self.destroy()
+
+
 class ConfirmWordDialog(Dialog):
     def __init__(self, master, title, text, word):
         super().__init__(master, title)
@@ -450,6 +514,10 @@ class App(tk.Tk):
         self.b_clr = ttk.Button(dg, text="Fehlerspeicher loeschen ...", command=self.diag_clear)
         for b in (self.b_ident, self.b_dtc, self.b_clr):
             b.pack(side="left", padx=2)
+        ex = ttk.LabelFrame(af2, text="Experte (OBD)", padding=4)
+        ex.pack(side="left", padx=8)
+        self.b_binobd = ttk.Button(ex, text="BIN ueber OBD ...", command=self.obd_bin)
+        self.b_binobd.pack(side="left", padx=2)
 
         pw = ttk.PanedWindow(self, orient="vertical")
         pw.pack(fill="both", expand=True, padx=6, pady=6)
@@ -633,6 +701,7 @@ class App(tk.Tk):
         st(self.b_bread, boot_ok, None)
         for b in (self.b_ident, self.b_dtc, self.b_clr):
             st(b, g and hw, None)
+        st(self.b_binobd, bool(g and p.ident_bereich and p.obd_write and rw_ok), None)
         st(self.b_bwrite, boot_ok and len(sel) == 1 and rw_ok, None)
         st(self.b_bfile, boot_ok and rw_ok, None)
         if g and p.bootmode and not self.env_ok("ME7BootTool"):
@@ -908,6 +977,24 @@ class App(tk.Tk):
             if self.pruefen.get():
                 args.append("--pruefen")
             self.run(args + gates + self.conn_args(), stdin_text="FLASHEN\n")
+
+    def obd_bin(self):
+        r = BinObdDialog(self, self.g).run()
+        if not r:
+            return
+        path, ident, pol, trocken = r
+        args = ["obd", "flashen", self.g.name, "--bin", path, "--ident", ident, "--pruefsumme", pol,
+                "--modus", self.modus.get()]
+        if trocken:
+            self.run(args + ["--trocken"])
+            return
+        if not self.port.get() or not self.env_ok("pyserial"):
+            messagebox.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
+            return
+        text = (f"Komplette BIN {os.path.basename(path)} ueber OBD auf {self.g.name}.\n"
+                f"Ident: {ident}, Pruefsumme: {pol}.\nZuendung an, Motor aus, Ladegeraet an der Batterie.")
+        if ConfirmWordDialog(self, "Experte: BIN ueber OBD", text, "EXPERTE").run():
+            self.run(args + self.conn_args(), stdin_text="EXPERTE\n")
 
     def diag(self, aktion):
         self.run(["diag", aktion, self.g.name] + self.conn_args())

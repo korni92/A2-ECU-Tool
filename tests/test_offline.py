@@ -318,6 +318,61 @@ class TestEchteDateien(unittest.TestCase):
             self.assertTrue(st["pruefsumme"]["ok"])
             self.assertEqual(h.stand_aus_sgo(path)["id"], st["id"])  # kein zweiter Stand
 
+    def _med7_dump(self):
+        dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                 if f.lower().endswith(".bin") and os.path.getsize(os.path.join(DATEN, f)) == 0x100000
+                 and b"MED7" in _lies(os.path.join(DATEN, f))]
+        if not dumps:
+            self.skipTest("kein MED7-Dump")
+        return dumps[0], _lies(dumps[0])
+
+    def test_romsys_dump(self):
+        _, img = self._med7_dump()
+        r = checksums.romsys(img)
+        self.assertTrue(r["seiten_ok"] and r["kopf_ok"])
+        self.assertEqual(r["ident"], (0x818000, 0x81818E))
+        b = bytearray(img)
+        b[0x22000] ^= 0x04                                   # Seitenanfang 0x822000
+        self.assertFalse(checksums.romsys(b)["seiten_ok"])
+        fixed, text = checksums.fix("med7", bytes(b))
+        self.assertIn("ROMSYS", text)
+        self.assertTrue(checksums.check("med7", fixed)["ok"])
+        self.assertEqual(fixed[0x8000:0x10000], img[0x8000:0x10000])   # Bootbereich unberuehrt
+
+    def test_bin_ueber_obd_trocken(self):
+        import io
+        import contextlib
+        import a2tool
+        path, img = self._med7_dump()
+        vorlage = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                   if f.lower().endswith(".sgo") and profiles.guess_from_sgo(sgo.Sgo.load(os.path.join(DATEN, f))) != "4mv"]
+        if not vorlage:
+            self.skipTest("keine Bosch-SGO als Vorlage")
+        with tempfile.TemporaryDirectory() as root:
+            a2tool.ROOT = root
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            g.importieren(path, "flash")
+            g.importieren(vorlage[0])
+            mod = bytearray(img)
+            mod[0x30010] ^= 0x10
+            mod[0x18000:0x18010] = b"FREMDER-IDENT-01"          # fremder Ident: muss ersetzt werden
+            mp = os.path.join(root, "mod.bin")
+            with open(mp, "wb") as f:
+                f.write(mod)
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc1 = a2tool.main(["obd", "flashen", "t", "--bin", mp, "--trocken"])
+                rc2 = a2tool.main(["obd", "flashen", "t", "--bin", mp, "--trocken", "--pruefsumme", "korrigieren"])
+            out = buf.getvalue()
+            self.assertEqual(rc1, 1)
+            self.assertIn("VOR dem Loeschen", out)
+            self.assertEqual(rc2, 0)
+            self.assertIn("Trockenlauf: Speicher = Stand: True", out)
+            st = [x for x in g.staende() if x["name"].startswith("bin_")][-1]
+            si = g.stand_image(st)
+            self.assertEqual(si[0x18000:0x18190], img[0x18000:0x18190])   # Ident vom Geraet
+            self.assertTrue(checksums.check("med7", si)["ok"])
+
     def test_me7_multipoint(self):
         dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
                  if f.lower().endswith(".bin") and os.path.getsize(os.path.join(DATEN, f)) == 0x100000]

@@ -31,6 +31,7 @@ class Profile:
     abschluss_c5: int = 0      # Abschluss-Schritt: nach je n erfolgreichen 33 C5 einer Sitzung (0 = keiner)
     fast_chunk: int = 0        # Modus "schnell": Nutzdaten je 0x36 (0 = wie sicher)
     fast_belegt: bool = False  # Modus "schnell" schon am Geraet erfolgreich?
+    ident_bereich: tuple = ()  # vom Bootloader gesicherter Ident-Bereich (start, ende) - bleibt beim Flashen
     notes: list = field(default_factory=list)
 
 
@@ -70,6 +71,7 @@ PROFILES = {
         bootmode="ME7BootTool", rom_checksum="me7", obd_write=True, obd_read_via="med7diag",
         sgo_layout=((0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)),
         busy_nrcs=(0x21, 0x23), abschluss_c5=3, fast_chunk=250, fast_belegt=True,
+        ident_bereich=(0x818000, 0x81818F),
         notes=[
             "Bootmode lesen und schreiben am Teststeuergeraet erprobt (med7toolbox).",
             "OBD-Lesen per RequestUpload erprobt, byte-gleich zum Bootmode-Dump.",

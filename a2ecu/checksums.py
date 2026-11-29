@@ -8,9 +8,16 @@ Grundsatz: pruefen immer, korrigieren nie automatisch, sondern nur auf ausdrueck
 ME7/MED7 : Multipoint-Block ueber me7checksum.py (Algorithmus nach ME7Sum: 16-Bit-
            Wortsummen je Bereich, Deskriptor start/end/v/~v). An zwei Images (MED7.5.11
            036906013F, ME7.1.1 022906032LP) alle 64 Deskriptoren bestaetigt.
-           NICHT abgedeckt: weitere ME7-Pruefsummen (z.B. Haupt-/ROMSYS-Summen), die
-           ME7Sum zusaetzlich kennt. Ist ME7Sum installiert, wird es als zweite Meinung
-           angeboten.
+           Dazu ROMSYS (MED7.5.11, aus dem Bootloader-Code 0x73E4/0x729E gelesen und am Dump
+           bestaetigt), Kopf bei 0x808000:
+             Kopf-Summe  : Wort[0x808000] + Wort[0x80FFFE] = DWort[Kopf + DWort[0x80800C]]
+             Seitensumme : Summe aus erstem und letztem Wort jeder 8-KB-Seite von 0x800000 bis
+                           unter den Datensektor und von dessen Ende+2 bis DWort[0x808014]
+                           = DWort[Kopf + DWort[0x80800C] + 4]
+           Beide Sollwerte liegen im Bootbereich. Ueber OBD wird er nicht geschrieben, deshalb
+           korrigiert a2ecu die Seitensumme ueber ein Ausgleichswort im Programm (eine 8-KB-
+           Seitengrenze mit FFFF), nie im Bootbereich.
+           Ist ME7Sum installiert, wird es als zweite Meinung angeboten.
 """
 import os
 import shutil
@@ -84,6 +91,93 @@ def me7sum_second_opinion(img: bytes):
         return (not changed and r.returncode == 0), out[-1500:]
 
 
+# --------------------------------------------------------------------------- ROMSYS (MED7)
+
+ROMSYS_BASE = 0x800000
+ROMSYS_HDR = 0x808000
+
+
+def _lw(img, a):
+    return struct.unpack_from("<H", img, a - ROMSYS_BASE)[0]
+
+
+def _ld(img, a):
+    return struct.unpack_from("<I", img, a - ROMSYS_BASE)[0]
+
+
+def romsys_layout(img):
+    """Liest den ROMSYS-Kopf. Gibt dict oder None (kein MED7-Kopf erkannt)."""
+    if len(img) != 0x100000:
+        return None
+    h = ROMSYS_HDR
+    tab_off, cs_off, end = _ld(img, h + 8), _ld(img, h + 0xC), _ld(img, h + 0x14)
+    if not (0 < tab_off < 0x7F00 and 0 < cs_off < 0x7F00 and not tab_off & 1 and not cs_off & 1):
+        return None
+    if not (0x800000 < end <= 0x8FFFFF):
+        return None
+    tab, csp = h + tab_off, h + cs_off
+    win_a, win_e = _ld(img, tab + 0x10), _ld(img, tab + 0x14) & ~1
+    if not (0x800000 <= win_a < win_e <= 0x8FFFFF):
+        return None
+    return {"tab": tab, "csp": csp, "end": end, "fenster": (win_a, win_e),
+            "ident": (_ld(img, tab), _ld(img, tab + 4) & ~1)}
+
+
+def romsys_seiten_adressen(lay):
+    a = ROMSYS_BASE
+    while a < lay["fenster"][0]:
+        yield a
+        yield a + 0x1FFE
+        a += 0x2000
+    a = lay["fenster"][1] + 2
+    while a <= lay["end"]:
+        yield a
+        yield a + 0x1FFE
+        a += 0x2000
+
+
+def romsys(img):
+    """Prueft Kopf- und Seitensumme. Gibt dict(kopf_ok, seiten_ok, seiten_ist, seiten_soll, ...) oder None."""
+    lay = romsys_layout(img)
+    if lay is None:
+        return None
+    ist = sum(_lw(img, a) for a in romsys_seiten_adressen(lay)) & 0xFFFFFFFF
+    soll = _ld(img, lay["csp"] + 4)
+    kopf_ist = (_lw(img, ROMSYS_HDR) + _lw(img, 0x80FFFE)) & 0xFFFFFFFF
+    kopf_soll = _ld(img, lay["csp"])
+    return {**lay, "seiten_ist": ist, "seiten_soll": soll, "seiten_ok": ist == soll,
+            "kopf_ist": kopf_ist, "kopf_soll": kopf_soll, "kopf_ok": kopf_ist == kopf_soll}
+
+
+def romsys_ausgleich(img):
+    """Gleicht die Seitensumme ueber FFFF-Woerter an Seitengrenzen im Programm aus (nicht im
+    Bootbereich, nicht im Datensektor). Gibt (neues_image, [(adresse, alt, neu)]) zurueck."""
+    r = romsys(img)
+    if r is None or r["seiten_ok"]:
+        return bytes(img), []
+    delta = (r["seiten_soll"] - r["seiten_ist"]) & 0xFFFFFFFF
+    if delta >= 0x80000000:
+        delta -= 0x100000000
+    out = bytearray(img)
+    kand = [a for a in romsys_seiten_adressen(r) if a >= r["fenster"][1] + 2 and _lw(out, a) == 0xFFFF]
+    kand.reverse()                       # hinten anfangen (dort liegt meist ungenutzter Flash)
+    changes = []
+    for a in kand:
+        if delta == 0:
+            break
+        if delta < 0:
+            step = max(delta, -0xFFFF)
+            new = 0xFFFF + step
+            struct.pack_into("<H", out, a - ROMSYS_BASE, new)
+            changes.append((a, 0xFFFF, new))
+            delta -= step
+    if delta != 0:
+        raise ValueError(f"ROMSYS-Seitensumme laesst sich nicht ausgleichen (Rest {delta:+d}): "
+                         "Sollwert liegt im Bootbereich, an den Seitengrenzen fehlen freie Woerter")
+    assert romsys(out)["seiten_ok"]
+    return bytes(out), changes
+
+
 # --------------------------------------------------------------------------- einheitlich
 
 def check(profile_key, img):
@@ -95,14 +189,32 @@ def check(profile_key, img):
         return {"verfahren": "4mv-rom", "ok": ok, "text": txt, "fehler": [] if ok else [txt]}
     if profile_key in ("med7", "me7"):
         cs = _me7()
+        teile, fehler, oks = [], [], []
         if cs is None:
-            return {"verfahren": "me7-multipoint", "ok": None, "text": "me7checksum.py fehlt", "fehler": []}
-        start, okl, bad = cs.verify(bytes(img))
-        if start is None:
-            return {"verfahren": "me7-multipoint", "ok": None, "text": "kein Multipoint-Block gefunden", "fehler": []}
-        fehler = [f"0x{s:06X}-0x{e:06X}: gespeichert {v:08X}, berechnet {c:08X}" for _, s, e, v, c in bad]
-        txt = f"Multipoint-Block bei 0x{start:05X}: {len(okl)} ok, {len(bad)} falsch (nur Multipoint geprueft)"
-        return {"verfahren": "me7-multipoint", "ok": not bad, "text": txt, "fehler": fehler}
+            teile.append("me7checksum.py fehlt")
+            oks.append(None)
+        else:
+            start, okl, bad = cs.verify(bytes(img))
+            if start is None:
+                teile.append("kein Multipoint-Block gefunden")
+                oks.append(None)
+            else:
+                fehler += [f"Multipoint 0x{s:06X}-0x{e:06X}: gespeichert {v:08X}, berechnet {c:08X}"
+                           for _, s, e, v, c in bad]
+                teile.append(f"Multipoint bei 0x{start:05X}: {len(okl)} ok, {len(bad)} falsch")
+                oks.append(not bad)
+        r = romsys(img) if profile_key == "med7" else None
+        if r is not None:
+            teile.append(f"ROMSYS Seiten {'ok' if r['seiten_ok'] else 'FALSCH'}, Kopf {'ok' if r['kopf_ok'] else 'FALSCH'}")
+            if not r["seiten_ok"]:
+                fehler.append(f"ROMSYS-Seitensumme: Soll {r['seiten_soll']:08X} (Bootbereich), ist {r['seiten_ist']:08X}")
+            if not r["kopf_ok"]:
+                fehler.append(f"ROMSYS-Kopfsumme: Soll {r['kopf_soll']:08X}, ist {r['kopf_ist']:08X} "
+                              "(nur im Bootbereich zu aendern)")
+            oks.append(r["seiten_ok"] and r["kopf_ok"])
+        ok = False if False in oks else (None if None in oks else True)
+        return {"verfahren": "me7-multipoint" + ("+romsys" if r is not None else ""), "ok": ok,
+                "text": "; ".join(teile), "fehler": fehler}
     return {"verfahren": "", "ok": None, "text": "kein Verfahren fuer dieses Profil", "fehler": []}
 
 
@@ -116,6 +228,18 @@ def fix(profile_key, img):
         cs = _me7()
         if cs is None:
             raise ValueError("me7checksum.py fehlt")
-        out, n = cs.correct(bytes(img))
-        return out, f"{n} Multipoint-Pruefsumme(n) korrigiert"
+        texte = []
+        out = bytes(img)
+        if profile_key == "med7":
+            r = romsys(out)
+            if r is not None and not r["kopf_ok"]:
+                raise ValueError("ROMSYS-Kopfsumme falsch: Bootbereich veraendert - nur im Bootmode und von Hand "
+                                 "zu korrigieren")
+            out, ch = romsys_ausgleich(out)
+            if ch:
+                texte.append("ROMSYS-Seitensumme ausgeglichen: " +
+                             ", ".join(f"0x{a:06X} {o:04X}->{n:04X}" for a, o, n in ch))
+        out, n = cs.correct(out)
+        texte.append(f"{n} Multipoint-Pruefsumme(n) korrigiert")
+        return out, "; ".join(texte)
     raise ValueError("kein Korrekturverfahren fuer dieses Profil")
