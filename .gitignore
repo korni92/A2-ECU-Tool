@@ -1,0 +1,12 @@
+# Arbeitsdaten und Firmware nie einchecken (Fahrgestellnummer, Wegfahrsperre, Urheberrecht)
+werkstatt/
+backups/
+*.bin
+*.ori
+*.sgo
+*.sgm
+*.jsonl
+med7toolbox.json
+C167BootTool/
+__pycache__/
+*.pyc

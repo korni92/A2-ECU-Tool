@@ -1,0 +1,214 @@
+"""
+OBD-Flashen und -Lesen ueber KWP2000 nach dem VAG-Ablauf, gesteuert durch eine SGO.
+
+Ablauf Schreiben (je Block der SGO):
+  10 85                         Programmier-Session
+  27 01 / 27 02 <Key>           Login, Key per SA2-Skript der SGO
+  31 C4 Start Ende [Kennung]    Loeschen, Ergebnis per 33 C4 abfragen
+  34 Adr Format Groesse         Download anmelden (Antwort 74 <max. Blocklaenge>)
+  36 <Daten> ...                Uebertragen (Strom genau wie in der SGO)
+  37                            Uebertragung beenden
+  31 C5 Start Ende Summe        Pruefung, Ergebnis per 33 C5 -> 73 C5 00
+  82                            Kommunikation beenden
+
+Fuer den 4MV ist jeder Schritt im Bootloader belegt (profiles.PROFILES["4mv"].notes).
+Jeder unerwartete Schritt bricht ab; jede Botschaft wird ins Protokoll geschrieben.
+"""
+import json
+import time
+
+from .sa2 import run as sa2_run
+
+
+class FlashAbort(Exception):
+    pass
+
+
+class Nrc(Exception):
+    """Negative Antwort; kompatibel zu med7diag.NegativeResponse ueber .sid/.nrc."""
+
+    def __init__(self, sid, nrc):
+        self.sid, self.nrc = sid, nrc
+        super().__init__(f"NRC 0x{nrc:02X} auf 0x{sid:02X}")
+
+
+def _nrc_of(exc):
+    return getattr(exc, "nrc", None)
+
+
+def a3(v):
+    return [(v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF]
+
+
+class Logger:
+    def __init__(self, path=None, echo=None):
+        self.path, self.echo = path, echo
+        self.f = open(path, "a") if path else None
+
+    def __call__(self, kind, **kw):
+        rec = {"t": round(time.time(), 3), "art": kind, **kw}
+        if self.f:
+            self.f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            self.f.flush()
+        if self.echo:
+            self.echo(rec)
+
+    def close(self):
+        if self.f:
+            self.f.close()
+
+
+class VagFlasher:
+    def __init__(self, kwp, profile, log=None, status=print, poll_timeout=120.0):
+        self.kwp, self.p = kwp, profile
+        self.log = log or Logger()
+        self.status = status
+        self.poll_timeout = poll_timeout
+
+    # -------------------------------------------------------------- Grundlagen
+    def req(self, data, timeout=2.0, what=""):
+        data = bytes(data)
+        self.log("tx", what=what, data=data[:24].hex(" ") + (" ..." if len(data) > 24 else ""), n=len(data))
+        try:
+            resp = self.kwp.request(data, timeout=timeout)
+        except Exception as e:
+            self.log("fehler", what=what, err=str(e), nrc=_nrc_of(e))
+            raise
+        self.log("rx", what=what, data=resp[:24].hex(" ") + (" ..." if len(resp) > 24 else ""), n=len(resp))
+        return resp
+
+    def poll(self, data, what, expect):
+        """Ergebnis abfragen, solange das Steuergeraet 'busy' (0x21) meldet."""
+        t0 = time.monotonic()
+        while True:
+            try:
+                resp = self.req(data, timeout=5.0, what=what)
+            except Exception as e:
+                if _nrc_of(e) == 0x21 and time.monotonic() - t0 < self.poll_timeout:
+                    time.sleep(0.2)
+                    continue
+                raise
+            if resp[:len(expect)] != bytes(expect):
+                raise FlashAbort(f"{what}: unerwartete Antwort {resp.hex(' ')}")
+            return resp
+
+    # -------------------------------------------------------------- Schritte
+    def programming_session(self):
+        self.status("Programmier-Session (10 85) ...")
+        r = self.req([0x10, 0x85], timeout=3.0, what="session")
+        if r[:2] != b"\x50\x85":
+            raise FlashAbort(f"Session: Antwort {r.hex(' ')}")
+
+    def login(self, sa2_script):
+        self.status("Login (27 01 / 27 02) ...")
+        r = self.req([0x27, 0x01], timeout=3.0, what="seed")
+        seed_b = r[2:6]
+        if len(seed_b) < 4:
+            raise FlashAbort(f"Seed unvollstaendig: {r.hex(' ')}")
+        seed = int.from_bytes(seed_b, "big")
+        if seed == 0:
+            self.status("  bereits freigeschaltet (Seed 0)")
+            return
+        key = sa2_run(sa2_script, seed)
+        self.log("info", what="key", seed=f"{seed:08X}", key=f"{key:08X}")
+        r = self.req([0x27, 0x02, *key.to_bytes(4, "big")], timeout=3.0, what="key")
+        if r[:2] != b"\x67\x02":
+            raise FlashAbort(f"Login abgelehnt: {r.hex(' ')}")
+
+    def check_range(self, start, end):
+        ps, pe = self.p.protected
+        if not (end < ps or start > pe):
+            raise FlashAbort(f"Bereich 0x{start:06X}-0x{end:06X} beruehrt den geschuetzten Bootbereich "
+                             f"0x{ps:06X}-0x{pe:06X}")
+
+    def erase(self, start, end, fingerprint=b""):
+        self.check_range(start, end)
+        self.status(f"Loeschen 0x{start:06X}-0x{end:06X} ...")
+        data = [0x31, 0xC4, *a3(start), *a3(end)]
+        if self.p.erase_fingerprint:
+            if len(fingerprint) != 6 or not any(fingerprint):
+                raise FlashAbort("Loeschkennung: 6 Byte, nicht alle 0")
+            data += list(fingerprint)
+        r = self.req(data, timeout=10.0, what="erase")
+        if r[:2] != b"\x71\xC4":
+            raise FlashAbort(f"Loeschen: Antwort {r.hex(' ')}")
+        self.poll([0x33, 0xC4], "erase-ergebnis", [0x73, 0xC4])
+
+    def download(self, addr, fmt, size, stream, progress=None):
+        self.check_range(addr, addr + size - 1)
+        self.status(f"Download 0x{addr:06X}, Format 0x{fmt:02X}, {size} Byte ({len(stream)} Byte Strom) ...")
+        r = self.req([0x34, *a3(addr), fmt, *a3(size)], timeout=5.0, what="requestdownload")
+        if r[:1] != b"\x74":
+            raise FlashAbort(f"RequestDownload: Antwort {r.hex(' ')}")
+        maxlen = r[1] if len(r) > 1 else 0
+        chunk = min(self.p.transfer_chunk, maxlen - 1) if maxlen else self.p.transfer_chunk
+        self.log("info", what="blocklaenge", max=maxlen, chunk=chunk)
+        off = 0
+        while off < len(stream):
+            part = stream[off:off + chunk]
+            r = self.req([0x36, *part], timeout=5.0, what="transfer")
+            if r[:1] != b"\x76":
+                raise FlashAbort(f"TransferData bei {off}: Antwort {r.hex(' ')}")
+            off += len(part)
+            if progress:
+                progress(off, len(stream))
+        r = self.req([0x37], timeout=5.0, what="transferexit")
+        if r[:1] != b"\x77":
+            raise FlashAbort(f"TransferExit: Antwort {r.hex(' ')}")
+
+    def check(self, start, end, cs):
+        self.status(f"Pruefroutine 0x{start:06X}-0x{end:06X}, Summe {cs:04X} ...")
+        r = self.req([0x31, 0xC5, *a3(start), *a3(end), (cs >> 8) & 0xFF, cs & 0xFF], timeout=10.0, what="check")
+        if r[:2] != b"\x71\xC5":
+            raise FlashAbort(f"Pruefroutine: Antwort {r.hex(' ')}")
+        r = self.poll([0x33, 0xC5], "check-ergebnis", [0x73, 0xC5])
+        if len(r) > 2 and r[2] != 0x00:
+            raise FlashAbort(f"Pruefung fehlgeschlagen: {r.hex(' ')}")
+
+    def upload(self, addr, size, progress=None):
+        self.status(f"Upload 0x{addr:06X}, {size} Byte ...")
+        r = self.req([0x35, *a3(addr), 0x00, *a3(size)], timeout=5.0, what="requestupload")
+        if r[:1] != b"\x75":
+            raise FlashAbort(f"RequestUpload: Antwort {r.hex(' ')}")
+        out = bytearray()
+        while len(out) < size:
+            r = self.req([0x36], timeout=5.0, what="upload")
+            if r[:1] != b"\x76" or len(r) < 2:
+                raise FlashAbort(f"Upload bei {len(out)}: Antwort {r.hex(' ')}")
+            out += r[1:]
+            if progress:
+                progress(min(len(out), size), size)
+        try:
+            self.req([0x37], timeout=5.0, what="transferexit")
+        except Exception as e:
+            self.log("info", what="transferexit-upload", err=str(e))
+        return bytes(out[:size])
+
+    def end(self):
+        try:
+            self.req([0x82], timeout=1.0, what="stop")
+        except Exception as e:
+            self.log("info", what="stop", err=str(e))
+
+    # -------------------------------------------------------------- Ablaeufe
+    def flash_sgo(self, sgo, fingerprint=b"A2ECU\x01", progress=None, blocks=None):
+        for b in sgo.blocks:
+            if blocks is not None and b.start not in blocks:
+                continue
+            self.check_range(b.erase[0], b.erase[1])
+        self.programming_session()
+        self.login(sgo.sa2)
+        for b in sgo.blocks:
+            if blocks is not None and b.start not in blocks:
+                continue
+            self.erase(b.erase[0], b.erase[1], fingerprint)
+            self.download(b.start, b.fmt, b.size, b.stream, progress)
+            self.check(b.check[0], b.check[1], b.checksum)
+        self.end()
+
+    def read_flash(self, sa2_script, addr, size, progress=None):
+        self.programming_session()
+        self.login(sa2_script)
+        data = self.upload(addr, size, progress)
+        self.end()
+        return data
