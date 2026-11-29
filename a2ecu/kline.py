@@ -76,8 +76,32 @@ def ftdi_latenz_windows(port):
     return None
 
 
+class KLineLinux(diag.KLine):
+    """Linux: wie med7diag.KLine. Lehnt das System 10400 Baud ueber pyserial ab (termios EINVAL - neuere
+    glibc nimmt BOTHER in tcsetattr nicht mehr an, z.B. in der Einzeldatei, die gegen eine aeltere glibc
+    gebaut ist), wird mit 9600 Baud geoeffnet und die Baudrate direkt per TCSETS2 gesetzt."""
+
+    def __init__(self, port, baud=10400, trace=None):
+        try:
+            super().__init__(port, baud, trace)
+            return
+        except Exception as e:                      # termios.error / SerialException mit EINVAL
+            if "Invalid argument" not in str(e) and "22" not in str(e):
+                raise
+            fehler = e
+        self.trace = trace or diag.Trace(False)
+        self.ser = diag.serial.Serial(port, 9600, timeout=0)
+        try:
+            self.ser._set_special_baudrate(baud)
+        except Exception as e:
+            self.ser.close()
+            raise diag.LinkError(f"Baudrate {baud} nicht einstellbar ({fehler}; TCSETS2: {e})")
+        self.trace("INFO", f"Baudrate {baud} per TCSETS2 gesetzt (pyserial: {fehler})")
+        self.hint = diag.set_low_latency(port, self.ser, self.trace)
+
+
 def make_link(port, trace):
-    return KLineWin(port, trace=trace) if os.name == "nt" else diag.KLine(port, trace=trace)
+    return KLineWin(port, trace=trace) if os.name == "nt" else KLineLinux(port, trace=trace)
 
 
 class Kwp(diag.KWP2000):
