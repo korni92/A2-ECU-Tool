@@ -168,6 +168,33 @@ def cs_text(st):
     return t
 
 
+def zeilen_zerlegen(buf, ende=False):
+    """Ausgabe in Zeilen: \n und \r\n (Windows) = neue Zeile ('line'), einzelnes \r = Zeile
+    ueberschreiben ('cr', Fortschritt). Ein \r am Pufferende wartet auf das naechste Byte.
+    Gibt [(art, bytes), ...] zurueck, zuletzt ('rest', unvollstaendiger Rest)."""
+    out = []
+    while True:
+        i = min((x for x in (buf.find(b"\n"), buf.find(b"\r")) if x >= 0), default=-1)
+        if i < 0:
+            break
+        if buf[i:i + 1] == b"\r":
+            if i + 1 == len(buf) and not ende:
+                break                                  # \r\n moeglich: auf das naechste Byte warten
+            if buf[i + 1:i + 2] == b"\n":
+                out.append(("line", buf[:i]))
+                buf = buf[i + 2:]
+                continue
+            out.append(("cr", buf[:i]))
+        else:
+            out.append(("line", buf[:i]))
+        buf = buf[i + 1:]
+    if ende and buf:
+        out.append(("line", buf))
+        buf = b""
+    out.append(("rest", buf))
+    return out
+
+
 def check_range(profile, adr, n, boot_ok=False):
     """Gibt (offset, fehlertext|None) zurueck - wie werkstatt._check_patch."""
     base = profile.image_base
@@ -1048,17 +1075,15 @@ class App(tk.Tk):
         buf = b""
         while True:
             ch = proc.stdout.read1(256) if hasattr(proc.stdout, "read1") else proc.stdout.read(1)
+            if ch:
+                buf += ch
+            for kind, text in zeilen_zerlegen(buf, ende=not ch):
+                if kind == "rest":
+                    buf = text
+                else:
+                    self.q.put((kind, text.decode("utf-8", "replace")))
             if not ch:
                 break
-            buf += ch
-            while True:
-                i = min((x for x in (buf.find(b"\n"), buf.find(b"\r")) if x >= 0), default=-1)
-                if i < 0:
-                    break
-                self.q.put(("line" if buf[i:i + 1] == b"\n" else "cr", buf[:i].decode("utf-8", "replace")))
-                buf = buf[i + 1:]
-        if buf:
-            self.q.put(("line", buf.decode("utf-8", "replace")))
         self.q.put(("done", proc.wait()))
 
     def _pump(self):
@@ -1071,7 +1096,8 @@ class App(tk.Tk):
                     if self.out.tag_ranges("cr"):
                         self.out.delete("cr.first", "cr.last")
                         self.out.tag_remove("cr", "1.0", "end")
-                    tag = "err" if "FEHLER" in val or "Traceback" in val else "ok" if val.strip().startswith("OK") \
+                    tag = "err" if "FEHLER" in val or "ERROR" in val or "Traceback" in val \
+                        else "ok" if val.strip().startswith("OK") \
                         else "warn" if "WARN" in val else None
                     self.log(val, tag)
                 elif kind == "cr":
@@ -1080,7 +1106,7 @@ class App(tk.Tk):
                     self.out.insert("end", val + "\n", "cr")
                     self.out.see("end")
                 elif kind == "done":
-                    self.log(f"[Ende, Rueckgabe {val}]", "ok" if val == 0 else "err")
+                    self.log(T(f"[Ende, Rueckgabe {val}]"), "ok" if val == 0 else "err")
                     if self.plan_n and val != 0 and self.plan_cur:
                         self._mark(self.plan_cur, "\u2717")
                     self.proc = None
