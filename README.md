@@ -89,6 +89,23 @@ Eingaben: jede Rückfrage (unbekannte Chip-ID, Dateigröße) führt zum Abbruch,
 Prüfsummen über `me7checksum.py` (nur Multipoint-Block); ME7Sum ist optional und wird, falls vorhanden, nur bei
 `a2tool pruefsumme pruefen` als zweite Meinung gefragt.
 
+### Experte: komplette BIN über OBD (MED7)
+
+```
+a2tool obd flashen bad_test --bin tune.bin --trocken
+a2tool obd flashen bad_test --bin tune.bin --port /dev/ttyUSB0 [--pruefsumme korrigieren|ohne] [--ident original]
+```
+- Der Bootbereich wird über OBD nie geschrieben. Eine abweichende Bootloader-Version in der BIN bleibt außen vor.
+- Ident-Bereich 0x818000–0x81818F (Seriennummer und Ident des Steuergeräts): Der Bootloader sichert ihn
+  vor dem Löschen nach 0x80FC00 im Bootbereich und schreibt ihn danach zurück. a2tool liest ihn deshalb im
+  selben Login aus dem Steuergerät (oder nimmt ihn mit `--ident original` aus dem Original-Dump) und setzt
+  ihn in die BIN ein. Den Ident ändern geht nur im Bootmode (komplette BIN).
+- Prüfsummen: Multipoint und ROMSYS werden mit den Sollwerten **des Steuergeräts** geprüft (Kopf bei
+  0x808000, im selben Login gelesen). Standard: abbrechen vor dem Löschen; `--pruefsumme korrigieren`
+  gleicht die ROMSYS-Seitensumme über ein freies Wort an einer 8-KB-Seitengrenze aus (nie im Bootbereich)
+  und korrigiert danach Multipoint; `--pruefsumme ohne` flasht unverändert.
+- Jede BIN wird als Stand abgelegt (Image mit eingesetztem Ident, SGO, Korrekturen), bevor gelöscht wird.
+
 ### Diagnose
 
 ```
@@ -122,7 +139,7 @@ Lesen und Schreiben zeigen einen Ablaufplan wie ein Werkstatt-Tester (z. B. „S
 | Lesen über OBD | 35 im Bootloader, 58 Byte je Block | med7diag RequestUpload, funktioniert (setzt Flag) |
 | Schreiben über OBD | SGO | **belegt** am Teststeuergerät (29.11.2026): 2 Blöcke, ~25 min, Rückleseprobe identisch |
 | Blockaufteilung | aus Original-SGO | aus den Löschregeln: 0x810000–0x81FFFF und 0x820000–0x8FFFFF (keine Original-SGO) |
-| Interne Prüfsumme | ROM-Wortsumme, eingebaut | Multipoint über me7checksum.py |
+| Interne Prüfsumme | ROM-Wortsumme, eingebaut | Multipoint (me7checksum.py) und ROMSYS Kopf/Seiten (eingebaut, am Dump bestätigt) |
 | Bootmode | – | ME7BootTool lesen/schreiben (kompletter Flash), mit Rückleseprobe |
 
 Offen und erst am Steuergerät zu klären:

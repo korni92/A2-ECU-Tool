@@ -24,6 +24,8 @@ OBD (K-Line, KKL-Kabel) - Programmier-Session, SA2-Login, Download per SGO:
   a2tool obd lesen   NAME --port P [--groesse 0x80000] [--via23]  (4MV: Bootloader-Upload, MED7: med7diag)
   a2tool obd flashen NAME STAND --port P [--trocken] [--pruefen] [--adressiert] [--experimentell]
   a2tool obd flashen NAME --sgo DATEI.sgo --port P [--trocken] ...  (fertige SGO direkt)
+  a2tool obd flashen NAME --bin DATEI.bin --port P [--trocken] [--ident geraet|original]
+                     [--pruefsumme abbrechen|korrigieren|ohne]      (Experte: BIN ueber OBD)
   a2tool obd zurueck NAME --port P [--trocken]                    (Original zurueckspielen)
 
 Diagnose (K-Line, normale Sitzung - kein Login, kein Zaehler):
@@ -379,6 +381,10 @@ def cmd_obd(a):
             s = g.stand(s["id"])
         a.stand = s["id"]
 
+    if getattr(a, "bin", None):
+        if a.aktion != "flashen" or a.stand or getattr(a, "sgo", None):
+            raise WerkstattError("--bin nur mit 'obd flashen NAME --bin DATEI' (ohne STAND, ohne --sgo)")
+        return _obd_bin(g, a, p)
     if getattr(a, "sgo", None):
         if a.aktion != "flashen" or a.stand:
             raise WerkstattError("--sgo nur mit 'obd flashen NAME --sgo DATEI' (ohne STAND)")
@@ -478,6 +484,135 @@ def cmd_obd(a):
             say("  Abbruch vor dem Loeschen: der Inhalt des Steuergeraets ist unveraendert.")
         g.merke_geflasht(g.stand(s["id"]), "obd", result, logp, unveraendert=(result != "ok" and before_erase))
         say(f"  Protokoll: {logp}\n  Danach Zuendung aus, 10 s warten, Zuendung an.")
+
+
+def _obd_bin(g, a, p):
+    """Expertenweg: komplette BIN ueber OBD. Der Bootbereich wird nie geschrieben; der Ident-Bereich
+    kommt aus dem Steuergeraet (oder dem Original), weil der Bootloader ihn beim Loeschen aus seiner
+    Sicherung im Bootbereich zurueckschreibt. Pruefsummen: pruefen, dann je nach --pruefsumme
+    abbrechen (Standard), korrigieren oder ohne Korrektur flashen."""
+    from a2ecu import kline
+    if not (p.sgo_layout and p.ident_bereich and p.obd_write):
+        raise WerkstattError(f"{p.key}: BIN ueber OBD nicht vorgesehen")
+    base = p.image_base
+    ia, ie = p.ident_bereich
+    img = bytearray(g._load_foreign(a.bin))
+    full = [o for o in g.flash_originale() if o["art"] == "flash"]
+    org = g.read_original(full[0]["id"]) if full else None
+    warn("EXPERTENWEG: komplette BIN ueber OBD. Inhalt und Pruefsummen verantwortest du selbst.")
+    say(f"  BIN: {a.bin}, SHA {werkstatt.sha256(bytes(img))[:16]}")
+    ps, pe = p.protected[0] - base, p.protected[1] - base + 1
+    if org is not None and img[ps:pe] != org[ps:pe]:
+        warn("Bootbereich der BIN weicht vom Original ab - er wird ueber OBD NICHT geschrieben "
+             "(nur Bootmode: 'boot schreiben --datei')")
+    quelle = a.ident
+    if quelle == "original" and org is None:
+        raise WerkstattError("--ident original: kein vollstaendiges Original dieses Steuergeraets importiert")
+    if quelle == "bin":
+        raise WerkstattError(f"Ident-Bereich 0x{ia:06X}-0x{ie:06X} der BIN laesst sich ueber OBD nicht schreiben: "
+                             "der Bootloader schreibt ihn nach dem Loeschen aus seiner Sicherung im Bootbereich "
+                             "(0x80FC00) zurueck. Ident aendern = komplette BIN im Bootmode.")
+    if g.sgo_vorlage() is None:
+        raise WerkstattError("Keine SGO-Vorlage importiert (z.B. eine Bosch-SGO) - wird fuer Kopf und Login gebraucht")
+    vorab = checksums.check(p.key, bytes(img))
+    report_cs(vorab, "Pruefsumme der BIN (vorab, Sollwerte aus der BIN)")
+    pol = a.pruefsumme
+    say(f"  Ident-Bereich 0x{ia:06X}-0x{ie:06X}: aus {'dem Steuergeraet (im selben Login gelesen)' if quelle == 'geraet' else 'dem Original-Dump'}")
+    say(f"  Bei Pruefsummen-Fehler: {dict(abbrechen='abbrechen (vor dem Loeschen)', korrigieren='korrigieren (ROMSYS-Ausgleich + Multipoint)', ohne='OHNE Korrektur flashen')[pol]}")
+    new0, _, _ = g.sgo_bauen(bytes(img), f"{g.name}_bin")
+    extra = [("Ident und ROMSYS-Referenz aus dem Steuergeraet lesen", 4)] if quelle == "geraet" else []
+    plan = fortschritt.plan_sgo(new0, p, abschluss=not a.ohne_abschluss, extra=extra)
+    if not a.trocken and not confirm_word("Komplette BIN ueber OBD flashen (Expertenweg).", "EXPERTE"):
+        say("  Abgebrochen.")
+        return 1
+    logp = g.protokoll_pfad("obd_bin_trocken" if a.trocken else "obd_bin")
+    log = flash.Logger(logp)
+    result, f, st = "abgebrochen", None, None
+    plan.show()
+
+    def ablauf(kwp):
+        nonlocal f, st
+        f = flash.VagFlasher(kwp, p, log, say)
+        f.abschluss = not a.ohne_abschluss
+        f.plan = plan
+        if a.trocken:
+            plan.min_interval = 0.1
+        tmpl = sgomod.Sgo.parse(g.read_original(g.sgo_vorlage()["id"]))
+        f._next()
+        f.programming_session()
+        f._next()
+        f.login(tmpl.sa2)
+        work = bytearray(img)
+        if org is not None:
+            work[ps:pe] = org[ps:pe]              # Bootbereich = Geraet (wird nicht geschrieben)
+        if quelle == "geraet":
+            f._next()
+            ident = f.upload(ia, ie - ia + 1)
+            hdr = f.upload(checksums.ROMSYS_HDR, 0x40)
+            tail = f.upload(0x80FFFE, 2)
+            work[ia - base:ie - base + 1] = ident
+            work[checksums.ROMSYS_HDR - base:checksums.ROMSYS_HDR - base + 0x40] = hdr
+            work[0x80FFFE - base:0x80FFFE - base + 2] = tail
+            if org is not None and org[ia - base:ie - base + 1] != ident:
+                warn("Ident im Steuergeraet weicht vom importierten Original ab (anderes Geraet?) - "
+                     "verwendet wird der Inhalt des Steuergeraets")
+        else:
+            work[ia - base:ie - base + 1] = org[ia - base:ie - base + 1]
+        chk = checksums.check(p.key, bytes(work))
+        r = report_cs(chk, "Pruefsumme mit den Sollwerten des Steuergeraets")
+        kor = ""
+        if r is False:
+            if pol == "abbrechen":
+                raise flash.FlashAbort("Pruefsumme falsch - abgebrochen VOR dem Loeschen, Steuergeraet unveraendert "
+                                       "(--pruefsumme korrigieren oder ohne)")
+            if pol == "korrigieren":
+                fixed, kor = checksums.fix(p.key, bytes(work))
+                ok("Korrigiert: " + kor)
+                if report_cs(checksums.check(p.key, fixed), "Pruefsumme nach Korrektur") is not True:
+                    raise flash.FlashAbort("Korrektur nicht vollstaendig - abgebrochen vor dem Loeschen")
+                work = bytearray(fixed)
+            else:
+                warn("Flashen OHNE Korrektur (ausdruecklich gewaehlt): die Anwendung startet evtl. nicht, "
+                     "das Steuergeraet bleibt dann im Bootloader")
+        new, art, v = g.sgo_bauen(bytes(work), f"{g.name}_bin")
+        ch = [{"art": "bin_obd", "quelle": os.path.basename(a.bin), "sha256_quelle": werkstatt.sha256(bytes(img)),
+               "ident": quelle, "pruefsumme": pol, "korrektur": kor}]
+        st = g.stand_mit_sgo(f"bin_{os.path.splitext(os.path.basename(a.bin))[0]}",
+                             full[0]["id"] if full else "bin", work, ch, f"BIN ueber OBD: {a.bin}", new, art, v)
+        ok(f"Als Stand {st['id']} '{st['name']}' abgelegt (SHA {st['sha256'][:16]})")
+        f.flash_blocks(new)
+        return st, work
+
+    try:
+        if a.trocken:
+            start = bytearray(org if org is not None else img)
+            ecu = sim.SimBosch(start, p.image_base, p.protected[1])
+            st, work = ablauf(ecu)
+            same = bytes(ecu.mem[0x10000:]) == bytes(work[0x10000:])
+            (ok if same else fail)(f"Trockenlauf: Speicher = Stand: {same}")
+            say("  Simuliertes EEPROM danach: " + ", ".join(f"0x{k:03X}={v:02X}" for k, v in ecu.eeprom.items()))
+            result = "trocken"
+            return 0
+        with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
+            ok(f"Verbindung: {c.how}")
+            ablauf(kline.ReconnectingKwp(c, say))
+            result = "ok"
+            ok("Flashen abgeschlossen, Pruefroutinen bestanden")
+    except Exception as e:
+        result = f"fehler: {e}"
+        plan.finish(False, str(e))
+        fail(str(e))
+        if f is not None and f.erase_sent:
+            say("  Das Steuergeraet bleibt im Bootloader: erneut flashen (OBD) oder Original zurueck.")
+        else:
+            say("  Abbruch vor dem Loeschen: der Inhalt des Steuergeraets ist unveraendert.")
+        return 1
+    finally:
+        log.close()
+        if st is not None and result != "trocken":
+            before = f is None or not f.erase_sent
+            g.merke_geflasht(g.stand(st["id"]), "obd_bin", result, logp, unveraendert=(result != "ok" and before))
+        say(f"  Protokoll: {logp}")
 
 
 def _obd_lesen_med7diag(g, a, size):
@@ -868,6 +1003,11 @@ def build_parser():
     p.add_argument("--experimentell", action="store_true")
     p.add_argument("--via23", action="store_true", help="MED7 lesen: 0x23 statt RequestUpload (Hypothese)")
     p.add_argument("--sgo", help="flashen: fertige SGO-Datei direkt (wird als Stand abgelegt)")
+    p.add_argument("--bin", help="flashen (Experte): komplette BIN ueber OBD, Bootbereich bleibt unberuehrt")
+    p.add_argument("--ident", choices=["geraet", "original", "bin"], default="geraet",
+                   help="--bin: Ident-Bereich aus dem Steuergeraet lesen (Standard) oder aus dem Original-Dump")
+    p.add_argument("--pruefsumme", choices=["abbrechen", "korrigieren", "ohne"], default="abbrechen",
+                   help="--bin: bei falscher Pruefsumme abbrechen (Standard), korrigieren oder ohne Korrektur flashen")
     p.add_argument("--modus", choices=["sicher", "schnell"], default="sicher",
                    help="sicher = 128 Byte je 0x36; schnell = groesste Bloecke laut Steuergeraet (MED7: 250); "
                         "Pausen in beiden Faellen nach Norm")

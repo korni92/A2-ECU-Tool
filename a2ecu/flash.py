@@ -231,7 +231,9 @@ class VagFlasher:
             if progress:
                 progress(min(len(out), size), size)
         try:
-            self.req([0x37], timeout=5.0, what="transferexit")
+            r = self.req([0x37], timeout=5.0, what="transferexit")
+            if r[:1] == b"\x77":
+                self.upload_done = False   # MED7: 37 nach Upload loescht die Sperre [9B32] (Code 0xBB9A)
         except Exception as e:
             self.log("info", what="transferexit-upload", err=str(e))
         return bytes(out[:size])
@@ -252,6 +254,13 @@ class VagFlasher:
         self.programming_session()
         self._next()
         self.login(sgo.sa2)
+        self.flash_blocks(sgo, fingerprint, progress, blocks)
+
+    def flash_blocks(self, sgo, fingerprint=b"A2ECU\x01", progress=None, blocks=None):
+        """Loeschen/Uebertragen/Pruefen je Block, Abschluss, Ende - Sitzung und Login muessen stehen."""
+        for b in sgo.blocks:
+            if blocks is None or b.start in blocks:
+                self.check_range(b.erase[0], b.erase[1])
         for b in sgo.blocks:
             if blocks is not None and b.start not in blocks:
                 continue
