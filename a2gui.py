@@ -20,11 +20,10 @@ from tkinter import filedialog, messagebox, ttk
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from a2ecu import profiles, sprache, umgebung  # noqa: E402
+from a2ecu import __version__, pfade, profiles, sprache, umgebung  # noqa: E402
 from a2ecu.sprache import T  # noqa: E402
 from a2ecu.werkstatt import Geraet, WerkstattError  # noqa: E402
 
-A2TOOL = os.path.join(HERE, "a2tool.py")
 MONO = ("Consolas", 9) if os.name == "nt" else ("Monospace", 9)
 
 
@@ -126,17 +125,7 @@ def uebersetze(w):
         uebersetze(c)
 
 
-def python_exe():
-    """Unter Windows mit pythonw.exe gestartet: a2tool trotzdem mit python.exe (Ausgabe ueber die Pipe)."""
-    exe = sys.executable
-    if os.name == "nt" and os.path.basename(exe).lower() == "pythonw.exe":
-        cand = os.path.join(os.path.dirname(exe), "python.exe")
-        if os.path.exists(cand):
-            return cand
-    return exe
-
-
-ROOT = os.environ.get("A2ECU_WERKSTATT", os.path.join(os.getcwd(), "werkstatt"))
+ROOT = pfade.werkstatt_standard()
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 HEX_RE = re.compile(r"(0x)?[0-9A-Fa-f]+")
 
@@ -624,7 +613,8 @@ class EnvDialog(Dialog):
         tv.tag_configure("warn", foreground="#b36b00")
         tv.tag_configure("ok", foreground="green")
         for p in pkt:
-            tv.insert("", "end", text=p.name, values=(p.status, p.text, p.wofuer, "" if p.status == "ok" else p.abhilfe),
+            tv.insert("", "end", text=T(p.name), values=(T(p.status), T(p.text), T(p.wofuer),
+                                                       "" if p.status == "ok" else T(p.abhilfe)),
                       tags=(p.status,))
         tv.pack(fill="both", expand=True)
         self.resizable(True, True)
@@ -640,7 +630,7 @@ class EnvDialog(Dialog):
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
-        self.title("A2 ECU Tool")
+        self.title(f"A2 ECU Tool {__version__}")
         self.geometry("1280x900")
         self.minsize(1100, 760)
         self.proc = None
@@ -895,7 +885,7 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ Daten
     def refresh_env(self):
-        self.env = umgebung.pruefen(HERE)
+        self.env = umgebung.pruefen(pfade.APP_DIR)
         f, w = umgebung.zusammenfassung(self.env)
         self.env_lbl.config(text=f"{f} fehlt, {w} Warnung(en)" if f or w else "alles vorhanden",
                             foreground="red" if f else "#b36b00" if w else "green")
@@ -1035,7 +1025,7 @@ class App(tk.Tk):
         if self.proc:
             mb.showwarning("Laeuft noch", "Es laeuft bereits eine Aktion.", parent=self)
             return
-        cmd = [python_exe(), "-u", A2TOOL] + args
+        cmd = pfade.selbst("a2tool", *args)
         self.plist.delete(0, "end")
         self.pbar["value"] = 0
         self.plabel.config(text="")
@@ -1045,7 +1035,7 @@ class App(tk.Tk):
         env = dict(os.environ, A2ECU_WERKSTATT=ROOT, PYTHONUNBUFFERED="1", PYTHONUTF8="1",
                    PYTHONIOENCODING="utf-8", A2ECU_SPRACHE=sprache.aktuell())
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     cwd=HERE, env=env,
+                                     cwd=pfade.APP_DIR, env=env,
                                      creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.on_done = on_done
         if stdin_text is not None:

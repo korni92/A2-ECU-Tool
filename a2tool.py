@@ -65,7 +65,9 @@ sys.path.insert(0, HERE)
 from a2ecu import checksums, flash, fortschritt, profiles, sa2, sgo as sgomod, sim, werkstatt  # noqa: E402
 from a2ecu.werkstatt import Geraet, WerkstattError  # noqa: E402
 
-ROOT = os.environ.get("A2ECU_WERKSTATT", os.path.join(os.getcwd(), "werkstatt"))
+from a2ecu import pfade  # noqa: E402
+
+ROOT = pfade.werkstatt_standard()
 
 
 def say(t=""):
@@ -736,7 +738,7 @@ def _obd_lesen_med7diag(g, a, size):
     import subprocess
     p = g.profile
     out = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_obd_flash.bin")
-    cmd = [sys.executable, os.path.join(HERE, "med7diag.py"), "--port", port_of(a)]
+    cmd = pfade.selbst("med7diag", "--port", port_of(a))
     if a.verbose:
         cmd.append("-v")
     if a.via23:
@@ -1219,7 +1221,9 @@ def cmd_umgebung(a):
 # =========================================================================== main
 
 def build_parser():
+    from a2ecu import __version__
     ap = argparse.ArgumentParser(prog="a2tool", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"A2 ECU Tool {__version__}")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     def conn(p):

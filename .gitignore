@@ -10,3 +10,6 @@ med7toolbox.json
 C167BootTool/
 __pycache__/
 *.pyc
+build/
+dist/
+*.spec
