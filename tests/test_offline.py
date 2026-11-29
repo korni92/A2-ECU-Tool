@@ -608,3 +608,39 @@ class TestKLineLinux(unittest.TestCase):
         finally:
             link.close()
             os.close(m)
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "nur Linux (pty)")
+class TestBaudSuche(unittest.TestCase):
+    def test_zweite_baudrate_und_merken(self):
+        """10400 scheitert, 9600 klappt: Umstellung nach der 5-Baud-Adresse, gemerkt, beim Reconnect zuerst."""
+        import pty
+        try:
+            import serial  # noqa: F401
+        except ImportError:
+            self.skipTest("pyserial fehlt")
+        import med7diag as d
+        from a2ecu import kline
+        m, s = pty.openpty()
+        gesehen, gemerkt = [], []
+
+        def fake_connect(link, addresses, trace, status=print, w4_values=None):
+            link.flush_input()                      # wie send_5baud: hier stellt Baudwahl um
+            gesehen.append(link.baud_aktuell)
+            if link.baud_aktuell != 9600:
+                raise d.NoResponse("Kein Sync-Byte 0x55 auf Adresse 0x01")
+            return object(), [], "KWP2000 ueber 0x01"
+        alt = d.connect
+        d.connect = fake_connect
+        try:
+            c = kline.Connection(os.ttyname(s), (0x01,), bauds=(10400, 9600, 4800), status=lambda t: None,
+                                 merken=gemerkt.append)
+            with c:
+                self.assertEqual(c.baud, 9600)
+                self.assertIn("9600 Baud", c.how)
+                c.reconnect()
+            self.assertEqual(gesehen, [10400, 9600, 9600])
+            self.assertEqual(gemerkt, [9600, 9600])
+        finally:
+            d.connect = alt
+            os.close(m)

@@ -390,7 +390,7 @@ def cmd_obd(a):
             log.close()
             return
         try:
-            with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
+            with kline_verbindung(g, a) as c:
                 ok(f"Verbindung: {c.how}")
                 if p.key in ("med7", "me7"):
                     try:
@@ -500,7 +500,7 @@ def cmd_obd(a):
     plan = fortschritt.plan_sgo(x, p, abschluss=not a.ohne_abschluss)
     plan.show()
     try:
-        with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say, p3=p3) as c:
+        with kline_verbindung(g, a, p3=p3) as c:
             ok(f"Verbindung: {c.how}")
             log("info", what="modus", modus=getattr(a, "modus", "sicher"), chunk=p.transfer_chunk, p3=p3)
             f = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
@@ -706,7 +706,7 @@ def _obd_bin(g, a, p):
             say("  Simuliertes EEPROM danach: " + ", ".join(f"0x{k:03X}={v:02X}" for k, v in ecu.eeprom.items()))
             result = "trocken"
             return 0 if same else 1
-        with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
+        with kline_verbindung(g, a) as c:
             ok(f"Verbindung: {c.how}")
             ablauf(kline.ReconnectingKwp(c, say))
             result = "ok"
@@ -793,12 +793,35 @@ def flash_status_text(raw):
     return out
 
 
+def kline_verbindung(g, a, **kw):
+    """K-Line-Verbindung mit den Baudraten des Profils; die zuletzt erfolgreiche zuerst,
+    --kline-baud erzwingt eine. Die gefundene wird im Geraet gemerkt."""
+    from a2ecu import kline
+    p = g.profile
+    if getattr(a, "kline_baud", None):
+        bauds = [int(a.kline_baud)]
+    else:
+        bauds = list(p.kline_bauds)
+        m = g.meta.get("kline_baud")
+        if m in bauds:
+            bauds.remove(m)
+            bauds.insert(0, m)
+
+    def merken(b):
+        if g.meta.get("kline_baud") != b:
+            g.meta["kline_baud"] = b
+            g.save()
+            ok(f"K-Line: {b} Baud (fuer dieses Steuergeraet gemerkt)")
+    return kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say, bauds=bauds,
+                            merken=merken, **kw)
+
+
 def cmd_diag(a):
     import med7diag as d
     from a2ecu import kline
     g = Geraet(ROOT, a.name)
     p = g.profile
-    with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
+    with kline_verbindung(g, a) as c:
         ok(f"Verbindung: {c.how}")
         k = c.kwp
         if a.aktion == "ident":
@@ -1229,6 +1252,7 @@ def build_parser():
     def conn(p):
         p.add_argument("--port")
         p.add_argument("--adressiert", action="store_true", help="KWP-Header mit Adressen 0x10/0xF1")
+        p.add_argument("--kline-baud", help="K-Line-Baudrate erzwingen (Standard: Profil, z.B. 10400/9600/4800)")
         p.add_argument("-v", "--verbose", action="store_true")
 
     p = sub.add_parser("geraet")

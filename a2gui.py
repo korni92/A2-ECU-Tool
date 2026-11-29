@@ -700,6 +700,12 @@ class App(tk.Tk):
         m = tk.Menu(mb, tearoff=False)
         m.add_checkbutton(label="KWP-Header mit Adressen (0x10/0xF1)", variable=self.addr)
         m.add_checkbutton(label="jedes Byte protokollieren (-v)", variable=self.verbose)
+        m.add_separator()
+        self.kbaud = tk.StringVar(value="auto")
+        m.add_radiobutton(label="K-Line-Baudrate: automatisch (Profil, gemerkte zuerst)", value="auto",
+                          variable=self.kbaud)
+        for b in ("10400", "9600", "4800", "2400", "1200"):
+            m.add_radiobutton(label=f"K-Line-Baudrate: {b}", value=b, variable=self.kbaud)
         mb["menu"] = m
         mb.pack(side="left", padx=6)
         self.env_btn = ttk.Button(top, text="Umgebung ...", command=lambda: EnvDialog(self, self.env))
@@ -895,6 +901,7 @@ class App(tk.Tk):
             self.lang.set(sprache.SPRACHEN[sprache.aktuell()])
             return
         merk = dict(dev=self.dev.get(), port=self.port.get(), addr=self.addr.get(), verbose=self.verbose.get(),
+                    kbaud=self.kbaud.get(),
                     modus=self.modus.get(), tab=self.nb.index("current"), log=self.out.get("1.0", "end-1c"))
         sprache.setzen(neu)
         for w in list(self.winfo_children()):
@@ -904,6 +911,7 @@ class App(tk.Tk):
         self.port.set(merk["port"])
         self.addr.set(merk["addr"])
         self.verbose.set(merk["verbose"])
+        self.kbaud.set(merk["kbaud"])
         self.modus.set(merk["modus"])
         self.out.insert("end", merk["log"])
         self.refresh_env()
@@ -1189,6 +1197,8 @@ class App(tk.Tk):
             a.append("--adressiert")
         if self.verbose.get():
             a.append("-v")
+        if self.kbaud.get() != "auto":
+            a += ["--kline-baud", self.kbaud.get()]
         return a
 
     # ------------------------------------------------------------------ Aktionen
