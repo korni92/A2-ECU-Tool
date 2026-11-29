@@ -7,6 +7,7 @@ KEINE automatischen Eingaben. Jede Rueckfrage (z.B. 'no F400Bx or F800Bx AMD id
 Nach dem Schreiben wird der ganze Flash zurueckgelesen und byte-genau verglichen.
 """
 import os
+import re
 import subprocess
 import sys
 
@@ -44,8 +45,11 @@ def write_flash(port, tool, baud, image_path, log=print):
     for raw in proc.stdout:
         for part in raw.decode(errors="replace").replace("\r", "\n").splitlines():
             if part.strip():
-                log("  | " + part)
                 lines.append(part)
+                if re.search(r"finished\s+\d+\s*%", part):     # Fortschritt: Zeile ueberschreiben
+                    print("\r  | " + part.strip(), end="", flush=True)
+                else:
+                    log("  | " + part)
     proc.wait()
     out = "\n".join(lines)
     low = out.lower()

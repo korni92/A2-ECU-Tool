@@ -26,6 +26,10 @@ OBD (K-Line, KKL-Kabel) - Programmier-Session, SA2-Login, Download per SGO:
   a2tool obd flashen NAME --sgo DATEI.sgo --port P [--trocken] ...  (fertige SGO direkt)
   a2tool obd zurueck NAME --port P [--trocken]                    (Original zurueckspielen)
 
+Diagnose (K-Line, normale Sitzung - kein Login, kein Zaehler):
+  a2tool diag ident|fehler NAME --port P
+  a2tool diag loeschen NAME --port P [--ja]                       (zeigt vorher und nachher)
+
 Bootmode (nur ME7/MED7, ME7BootTool) - schreibt IMMER den kompletten Flash inkl. Bootbereich:
   a2tool boot lesen    NAME --port P
   a2tool boot schreiben NAME STAND --port P                       (mit Rueckleseprobe)
@@ -55,7 +59,7 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from a2ecu import checksums, flash, profiles, sa2, sgo as sgomod, sim, werkstatt  # noqa: E402
+from a2ecu import checksums, flash, fortschritt, profiles, sa2, sgo as sgomod, sim, werkstatt  # noqa: E402
 from a2ecu.werkstatt import Geraet, WerkstattError  # noqa: E402
 
 ROOT = os.environ.get("A2ECU_WERKSTATT", os.path.join(os.getcwd(), "werkstatt"))
@@ -114,6 +118,23 @@ def port_of(args):
     if not p:
         raise WerkstattError("Kein Port: --port /dev/ttyUSB0 oder A2ECU_PORT setzen")
     return p
+
+
+class Schritte:
+    """Einfacher Ablaufplan fuer Vorgaenge, deren Fortschritt ein externes Werkzeug meldet
+    (med7diag, ME7BootTool). Gleiches Ausgabeformat wie fortschritt.Plan."""
+
+    def __init__(self, *texte):
+        self.texte = texte
+        n = len(texte)
+        for i, t in enumerate(texte, 1):
+            say(f"  [Plan {i}/{n}] {t}")
+
+    def __call__(self, i):
+        say(f"  [Schritt {i}/{len(self.texte)}] {self.texte[i - 1]}")
+
+    def fertig(self, ok_=True, text=""):
+        say(f"  [{'Fertig' if ok_ else 'Abbruch'}] {text}".rstrip())
 
 
 def report_cs(cs, label="Pruefsumme"):
@@ -303,15 +324,13 @@ def cmd_obd(a):
     g = Geraet(ROOT, a.name)
     p = g.profile
     import dataclasses
-    p3 = None
+    p3 = None                    # Pause nach jeder Antwort: immer nach Norm (P3min 55 ms)
     if getattr(a, "modus", "sicher") == "schnell" and a.aktion != "lesen":
-        if not (p.fast_chunk or p.fast_p3):
+        if not p.fast_chunk:
             raise WerkstattError(f"{p.key}: kein Modus 'schnell' hinterlegt")
-        if p.fast_chunk:
-            p = dataclasses.replace(p, transfer_chunk=p.fast_chunk)
-        p3 = p.fast_p3 or None
+        p = dataclasses.replace(p, transfer_chunk=p.fast_chunk)
         (ok if p.fast_belegt else warn)(
-            f"Modus schnell: {p.transfer_chunk} Byte je 0x36, Pause {int((p3 or 0.055) * 1000)} ms"
+            f"Modus schnell: {p.transfer_chunk} Byte je 0x36, Pausen nach Norm"
             + ("" if p.fast_belegt else " - noch nicht am Geraet erprobt; bei Abbruch bleibt das Steuergeraet "
                "im Bootloader, dann im Modus sicher wiederholen"))
     if getattr(a, "blockgroesse", None):
@@ -331,7 +350,9 @@ def cmd_obd(a):
         with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
             ok(f"Verbindung: {c.how}")
             f = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
-            data = f.read_flash(script, p.image_base, size, progress_printer("Lesen"))
+            f.plan = fortschritt.plan_lesen(size, sec_per_byte=0.003)
+            f.plan.show()
+            data = f.read_flash(script, p.image_base, size)
         out = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_obd_flash.bin")
         with open(out, "wb") as fo:
             fo.write(data)
@@ -388,6 +409,9 @@ def cmd_obd(a):
         log = flash.Logger(logp)
         f = flash.VagFlasher(ecu, p, log, say)
         f.abschluss = not a.ohne_abschluss
+        f.plan = fortschritt.plan_sgo(x, p, abschluss=f.abschluss)
+        f.plan.min_interval = 0.1
+        f.plan.show()
         f.flash_sgo(x)
         same = all(bytes(ecu.mem[b.start - p.image_base:b.start - p.image_base + b.size]) ==
                    img[b.start - p.image_base:b.start - p.image_base + b.size] for b in x.blocks)
@@ -411,13 +435,16 @@ def cmd_obd(a):
     log = flash.Logger(logp)
     result = "abgebrochen"
     f = None
+    plan = fortschritt.plan_sgo(x, p, abschluss=not a.ohne_abschluss)
+    plan.show()
     try:
         with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say, p3=p3) as c:
             ok(f"Verbindung: {c.how}")
             log("info", what="modus", modus=getattr(a, "modus", "sicher"), chunk=p.transfer_chunk, p3=p3)
             f = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
             f.abschluss = not a.ohne_abschluss
-            f.flash_sgo(x, progress=progress_printer("Download"))
+            f.plan = plan
+            f.flash_sgo(x)
             result = "ok"
             ok("Flashen abgeschlossen, Pruefroutine bestanden")
             if p.abschluss_c5 and f.abschluss:
@@ -430,7 +457,9 @@ def cmd_obd(a):
                          "gesetzt (macht den Abschluss im EEPROM rueckgaengig)")
                 say("  Rueckleseprobe ...")
                 f2 = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
-                data = f2.read_flash(x.sa2, p.image_base, p.image_size, progress_printer("Lesen"))
+                f2.plan = fortschritt.plan_lesen(p.image_size)
+                f2.plan.show()
+                data = f2.read_flash(x.sa2, p.image_base, p.image_size)
                 same = all(data[b.start - p.image_base:b.start - p.image_base + b.size] ==
                            img[b.start - p.image_base:b.start - p.image_base + b.size] for b in x.blocks)
                 (ok if same else fail)(f"Rueckleseprobe: {'identisch' if same else 'ABWEICHUNG'}")
@@ -438,6 +467,8 @@ def cmd_obd(a):
                     result = "rueckleseprobe_abweichung"
     except Exception as e:
         result = f"fehler: {e}"
+        if result != "ok":
+            plan.finish(False, str(e))
         fail(str(e))
         say("  Rueckweg: a2tool obd zurueck " + g.name + " --port ...  (Bootloader bleibt erhalten)")
     finally:
@@ -460,13 +491,17 @@ def _obd_lesen_med7diag(g, a, size):
     if a.via23:
         cmd.append("--via23")
     cmd += ["readflash", hex(size), out]
+    st = Schritte("Flash lesen ueber OBD (med7diag)", "Import und Pruefsumme")
+    st(1)
     say("  $ med7diag " + " ".join(cmd[2:]))
     if not a.via23:
         warn("RequestUpload setzt bei MED7 das Programmier-Flag im EEPROM (0x1E8); Flash-Inhalt bleibt "
              "unveraendert. Zuruecksetzen: med7toolbox Menue 't' (Bootmode).")
     subprocess.run(cmd, stdin=subprocess.DEVNULL)
     if not os.path.exists(out):
+        st.fertig(False, "med7diag hat keine Datei geschrieben")
         raise WerkstattError("med7diag hat keine Datei geschrieben (siehe Ausgabe oben)")
+    st(2)
     with open(out, "rb") as f:
         data = f.read()
     ok(f"{len(data)} Byte gelesen, SHA {werkstatt.sha256(data)[:16]} -> {out}")
@@ -476,6 +511,66 @@ def _obd_lesen_med7diag(g, a, size):
     for r in g.importieren(out, "flash", "OBD gelesen (med7diag)"):
         ok(f"Original {r['id']} (SHA {r['sha256'][:16]})")
     report_cs(g.pruefe(data), "Pruefsumme des gelesenen Flash")
+    st.fertig(True, "Lesen abgeschlossen")
+
+
+# =========================================================================== Diagnose
+
+FLAG_BITS = {0x80: "Login im Bootloader seit der letzten abgeschlossenen Programmierung",
+             0x01: "Loeschen nicht abgeschlossen", 0x04: "Programmieren nicht abgeschlossen",
+             0x02: "Pruefsumme beim Programmieren falsch"}
+
+
+def flash_status_text(raw):
+    """Ident 0x9C (MED7): EEPROM 0x1E8 Flags, 0x1E9 Logins, 0x1EA abgeschlossene Programmierungen,
+    dazu die Sperren fuer die Programmier-Session."""
+    if not raw or len(raw) < 3:
+        return ["Flash-Status nicht lesbar"]
+    f, logins, prog = raw[0], raw[1], raw[2]
+    out = [f"Flash-Status: Flags 0x{f:02X}, Logins im Bootloader {logins}, abgeschlossene Programmierungen {prog}"]
+    if not f:
+        out.append("  alles abgeschlossen, kein Flag gesetzt")
+    for bit, txt in FLAG_BITS.items():
+        if f & bit:
+            out.append(f"  Bit {bit.bit_length() - 1}: {txt}")
+    if len(raw) > 3 and raw[3]:
+        import med7diag as d
+        for t in d.decode_preconditions(raw[3]):
+            out.append(f"  Programmier-Sperre: {t}")
+    return out
+
+
+def cmd_diag(a):
+    import med7diag as d
+    from a2ecu import kline
+    g = Geraet(ROOT, a.name)
+    p = g.profile
+    with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
+        ok(f"Verbindung: {c.how}")
+        k = c.kwp
+        if a.aktion == "ident":
+            d.cmd_info(k)
+            if p.key in ("med7", "me7"):
+                try:
+                    raw = k.read_ident(0x9C)
+                except d.NegativeResponse:
+                    raw = None
+                say("")
+                for line in flash_status_text(raw):
+                    say("  " + line)
+        elif a.aktion == "fehler":
+            d.cmd_dtc(k)
+        elif a.aktion == "loeschen":
+            say("\n  Vorher:")
+            d.cmd_dtc(k)
+            if not (a.ja or confirm("Fehlerspeicher loeschen?")):
+                say("  Abgebrochen.")
+                return 1
+            k.clear_dtcs()
+            ok("Fehlerspeicher geloescht")
+            say("\n  Nachher (Fehler, die sofort wiederkommen, sind aktuell vorhanden):")
+            d.cmd_dtc(k)
+    g.verlauf(aktion="diagnose", art=a.aktion)
 
 
 # =========================================================================== Bootmode
@@ -492,13 +587,18 @@ def cmd_boot(a):
     port = port_of(a)
     if a.aktion == "lesen":
         out = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_boot_flash.bin")
+        st = Schritte("Flash lesen (Bootmode, ME7BootTool)", "Import und Pruefsumme")
+        st(1)
         okk, rc = boot.read_flash(port, tool, a.baud, p.image_size, out)
         if not okk:
+            st.fertig(False, "Lesen fehlgeschlagen")
             raise WerkstattError("Lesen fehlgeschlagen")
+        st(2)
         for r in g.importieren(out, "flash", "Bootmode gelesen"):
             ok(f"{r['id']} SHA {r['sha256'][:16]}")
         with open(out, "rb") as f:
             report_cs(g.pruefe(f.read()), "Pruefsumme des gelesenen Flash")
+        st.fertig(True, "Lesen abgeschlossen")
         return
     rw_ok, rw = g.rueckweg()
     (ok if rw_ok else fail)("Rueckweg: " + rw)
@@ -536,14 +636,20 @@ def cmd_boot(a):
     if not confirm_word(f"Bootmode: kompletter Flash wird geloescht und mit Stand {s['id']} beschrieben.", "SCHREIBEN"):
         say("  Abgebrochen.")
         return
+    st = Schritte("Flash loeschen und schreiben (Bootmode, ME7BootTool)", "Zuruecklesen (Bootmode)",
+                  "Vergleichen")
+    st(1)
     okk, out = boot.write_flash(port, tool, a.baud, img_path, say)
     result = "ok" if okk else "fehler"
     if okk:
+        st(2)
         rb = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_boot_rueckleseprobe.bin")
         rok, _ = boot.read_flash(port, tool, a.baud, p.image_size, rb, auto_answer=False)
+        st(3)
         same = rok and open(rb, "rb").read() == img
         (ok if same else fail)(f"Rueckleseprobe: {'identisch' if same else 'ABWEICHUNG oder nicht lesbar'}")
         result = "ok" if same else "rueckleseprobe_abweichung"
+    st.fertig(result == "ok", "Schreiben abgeschlossen" if result == "ok" else result)
     logp = g.protokoll_pfad("boot_schreiben")
     with open(logp, "w") as f:
         f.write(json.dumps({"ausgabe": out[-4000:]}, ensure_ascii=False) + "\n")
@@ -763,12 +869,20 @@ def build_parser():
     p.add_argument("--via23", action="store_true", help="MED7 lesen: 0x23 statt RequestUpload (Hypothese)")
     p.add_argument("--sgo", help="flashen: fertige SGO-Datei direkt (wird als Stand abgelegt)")
     p.add_argument("--modus", choices=["sicher", "schnell"], default="sicher",
-                   help="sicher = erprobte Werte; schnell = groessere Bloecke, kuerzere Pausen (Profil)")
+                   help="sicher = 128 Byte je 0x36; schnell = groesste Bloecke laut Steuergeraet (MED7: 250); "
+                        "Pausen in beiden Faellen nach Norm")
     p.add_argument("--blockgroesse", help="Nutzdaten je 0x36 (MED7: bis 250, erprobt sind 128)")
     p.add_argument("--ohne-abschluss", action="store_true",
                    help="MED7: Abschluss-Schritt weglassen (EEPROM 0x1E8 bleibt 80, 0x1EA unveraendert)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.set_defaults(fn=cmd_obd)
+
+    p = sub.add_parser("diag", help="Identifikation, Fehlerspeicher lesen/loeschen (K-Line)")
+    p.add_argument("aktion", choices=["ident", "fehler", "loeschen"])
+    p.add_argument("name")
+    conn(p)
+    p.add_argument("--ja", action="store_true", help="loeschen ohne Rueckfrage")
+    p.set_defaults(fn=cmd_diag)
 
     p = sub.add_parser("boot")
     p.add_argument("aktion", choices=["lesen", "schreiben"])
@@ -825,6 +939,14 @@ def main(argv=None):
     except KeyboardInterrupt:
         say("\n  Abgebrochen.")
         return 1
+    except OSError as e:
+        fail(f"Schnittstelle: {e}")
+        return 1
+    except Exception as e:  # LinkError/NegativeResponse aus med7diag u.a.
+        if type(e).__module__ == "med7diag":
+            fail(f"K-Line: {e}")
+            return 1
+        raise
 
 
 if __name__ == "__main__":

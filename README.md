@@ -89,6 +89,21 @@ Eingaben: jede Rückfrage (unbekannte Chip-ID, Dateigröße) führt zum Abbruch,
 Prüfsummen über `me7checksum.py` (nur Multipoint-Block); ME7Sum ist optional und wird, falls vorhanden, nur bei
 `a2tool pruefsumme pruefen` als zweite Meinung gefragt.
 
+### Diagnose
+
+```
+a2tool diag ident bad_test --port /dev/ttyUSB0      # Ident inkl. Flash-Status (0x1E8 Flags, Logins, Programmierungen)
+a2tool diag fehler bad_test --port /dev/ttyUSB0
+a2tool diag loeschen bad_test --port /dev/ttyUSB0   # zeigt vorher und nachher
+```
+Normale Diagnose-Sitzung: kein Login, kein Zählerschritt im EEPROM. In der GUI: Bereich „Diagnose“.
+
+### Fortschritt
+
+Lesen und Schreiben zeigen einen Ablaufplan wie ein Werkstatt-Tester (z. B. „Schritt 7/10: Block 2/2:
+Übertragen 896 KB“), dazu Gesamtfortschritt und Restzeit. Die GUI zeigt die Schritte als Liste
+(✓ erledigt, ▶ läuft, ✗ abgebrochen) und einen Fortschrittsbalken.
+
 ### Daten aus verwandten Steuergeräten
 
 - `a2tool sgo info|entpacken DATEI` für jede 4MV- oder Bosch-SGO (Format 0x01/0x11).
@@ -131,10 +146,9 @@ Eine fertige SGO-Datei geht auch direkt: `a2tool obd flashen bad_test --sgo date
 (GUI: „SGO-Datei …“). Sie wird unverändert abgelegt, als Stand über das Flash-Original gelegt und vor dem
 Schreiben wie jeder Stand geprüft (Rückweg, Blockprüfsummen, interne Prüfsumme).
 
-Modus (`--modus`, GUI-Auswahl neben „danach zurücklesen“): **sicher** = erprobte Werte (128 Byte je
-TransferData, 55 ms Pause nach jeder Antwort, ~25 min). **schnell** = 250 Byte (der Bootloader meldet 74 FB)
-und 10 ms Pause, geschätzt ~15–17 min – noch nicht am Gerät erprobt. Die Baudrate bleibt in beiden Fällen
-10400: der MED7-Bootloader kennt nur 10,4 kBaud (S0BG-Tabelle 0x376E, je Taktvariante).
+Modus (`--modus`, GUI-Auswahl neben „danach zurücklesen“): **sicher** = 128 Byte je TransferData (~25 min),
+**schnell** = 250 Byte (der Bootloader meldet 74 FB, am Gerät erprobt). Die Pausen halten sich in beiden
+Modi an die Norm (P3min 55 ms). Die Baudrate bleibt 10400: der MED7-Bootloader kennt nur 10,4 kBaud.
 
 Die Rückleseprobe (`--pruefen`, GUI-Haken „danach zurücklesen“) ist optional und standardmäßig aus:
 jeder Login im MED7-Bootloader – Lesen wie Flashen – zählt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7.
