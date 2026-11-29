@@ -17,7 +17,32 @@ if HERE not in sys.path:
 import med7diag as diag  # noqa: E402
 
 
-class KLineWin(diag.KLine):
+class Baudwahl:
+    """Baudraten-Suche: med7diag leert nach dem Senden der 5-Baud-Adresse den Empfangspuffer
+    (send_5baud -> flush_input). Genau dort wird auf ziel_baud umgestellt - Sync-Byte, Keybytes und
+    alles Weitere laufen dann mit der Rate des Steuergeraets."""
+    ziel_baud = None
+    baud_aktuell = 10400
+
+    def flush_input(self):
+        super().flush_input()
+        if self.ziel_baud and self.ziel_baud != self.baud_aktuell:
+            self.set_baud(self.ziel_baud)
+            self.trace("INFO", f"Empfang mit {self.ziel_baud} Baud")
+            super().flush_input()
+
+    def set_baud(self, baud):
+        try:
+            self.ser.baudrate = baud
+        except Exception:
+            if not hasattr(self.ser, "_set_special_baudrate"):
+                raise
+            self.ser.baudrate = 9600                  # Standardrate, dann frei per TCSETS2 (Linux)
+            self.ser._set_special_baudrate(baud)
+        self.baud_aktuell = baud
+
+
+class KLineWin(Baudwahl, diag.KLine):
     """Windows: pyserial-Ports haben dort kein fileno(), select() geht nicht. Gelesen wird durch Abfragen
     von in_waiting mit kurzen Pausen (Python ab 3.11 schlaeft unter Windows millisekundengenau).
     Slow Init (Break), Echo-Pruefung und alles Weitere kommen unveraendert aus med7diag.KLine."""
@@ -76,7 +101,7 @@ def ftdi_latenz_windows(port):
     return None
 
 
-class KLineLinux(diag.KLine):
+class KLineLinux(Baudwahl, diag.KLine):
     """Linux: wie med7diag.KLine. Lehnt das System 10400 Baud ueber pyserial ab (termios EINVAL - neuere
     glibc nimmt BOTHER in tcsetattr nicht mehr an, z.B. in der Einzeldatei, die gegen eine aeltere glibc
     gebaut ist), wird mit 9600 Baud geoeffnet und die Baudrate direkt per TCSETS2 gesetzt."""
@@ -122,13 +147,20 @@ class Kwp(diag.KWP2000):
 
 
 class Connection:
-    """Kontextmanager: offene K-Line + KWP2000-Sitzung."""
+    """Kontextmanager: offene K-Line + KWP2000-Sitzung.
+    bauds: Baudraten, die nacheinander versucht werden (die erste, die klappt, kommt nach vorn);
+    merken(baud) wird nach erfolgreicher Verbindung aufgerufen."""
 
-    def __init__(self, port, addresses=(0x11, 0x01), addressed=False, verbose=False, status=print, p3=None):
+    def __init__(self, port, addresses=(0x11, 0x01), addressed=False, verbose=False, status=print, p3=None,
+                 bauds=(10400,), merken=None):
         self.port, self.addresses, self.addressed = port, addresses, addressed
         self.p3 = p3                 # Pause nach jeder Antwort (None = med7diag-Standard 55 ms)
         self.trace = diag.Trace(verbose)
         self.status = status
+        self.bauds = list(bauds) or [10400]
+        self.merken = merken
+        self.baud = None
+        self.texts = []
         self.link = None
         self.kwp = None
         self.how = ""
@@ -141,15 +173,32 @@ class Connection:
         return self
 
     def reconnect(self):
-        kwp, texts, how = diag.connect(self.link, list(self.addresses), self.trace,
-                                       status=lambda s: self.status("  " + s))
-        if kwp is None:
-            raise diag.LinkError("KWP2000 nicht verfuegbar (laeuft der Motor?)")
-        self.kwp = Kwp(self.link, self.trace, addressed=self.addressed)
-        if self.p3 is not None:
-            self.kwp.P3_MIN = self.p3
-        self.how = how
-        return self.kwp
+        fehler = None
+        for baud in list(self.bauds):
+            self.link.ziel_baud = baud
+            if len(self.bauds) > 1:
+                self.status(f"  Baudrate {baud} ...")
+            try:
+                kwp, texts, how = diag.connect(self.link, list(self.addresses), self.trace,
+                                               status=lambda s: self.status("  " + s))
+            except diag.LinkError as e:
+                fehler = e
+                continue
+            self.texts = texts or self.texts
+            if kwp is None:
+                info = ("; KWP1281-Ident: " + " | ".join(t for t in texts if t)) if texts else ""
+                raise diag.LinkError(f"KWP2000 nicht verfuegbar (laeuft der Motor?){info}")
+            self.baud = baud
+            self.bauds.remove(baud)
+            self.bauds.insert(0, baud)
+            if self.merken:
+                self.merken(baud)
+            self.kwp = Kwp(self.link, self.trace, addressed=self.addressed)
+            if self.p3 is not None:
+                self.kwp.P3_MIN = self.p3
+            self.how = how + ("" if baud == 10400 else f", {baud} Baud")
+            return self.kwp
+        raise fehler or diag.LinkError("Keine Verbindung")
 
     def __exit__(self, *exc):
         try:

@@ -34,6 +34,7 @@ class Profile:
     ident_bereich: tuple = ()  # vom Bootloader gesicherter Ident-Bereich (start, ende) - bleibt beim Flashen
     ident_sicherung: tuple = ()  # wo der Bootloader ihn sichert (im Bootbereich)
     boot_eeprom_cs: tuple = ()   # Bootmode: Chip-Select des EEPROM fuer ME7BootTool -SSC (Port, Pin)
+    kline_bauds: tuple = (10400,)  # Baudraten fuer die K-Line, nacheinander versucht
     sektoren_obd: tuple = ()   # loeschbare Einheiten ueber OBD fuer "nur Aenderungen"
     notes: list = field(default_factory=list)
 
@@ -48,6 +49,7 @@ PROFILES = {
         obd_flash="belegt (Bootloader Boot4MV r06 disassembliert)",
         obd_read="belegt (RequestUpload 0x35 im Bootloader, Adressen bis 0x7FFFF)",
         kline_addresses=(0x01, 0x11),
+        kline_bauds=(10400, 9600, 4800, 2400, 1200),   # Anwendung: Rate am Geraet noch nicht belegt
         erase_fingerprint=True, transfer_chunk=128,
         bootmode="", rom_checksum="4mv",
         notes=[
