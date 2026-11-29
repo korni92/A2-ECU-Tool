@@ -386,14 +386,15 @@ def act_kwp_eeprom(cfg):
 
 def act_obd_flash(cfg):
     import med7diag as diag
-    head("Read flash via OBD  [EXPERIMENTAL]")
-    print("  Uses the programming session (login + RequestUpload). This needs the\n"
-          "  immobiliser authenticated, so it only works IN THE CAR (ignition on,\n"
-          "  cluster connected), not on the bench. It SETS the programming flag\n"
-          "  (P0602); clear it afterwards in bootmode. Reading itself changes nothing.\n"
-          "  Not yet verified end-to-end on real hardware.")
-    size = ask("Size to read (hex, e.g. 0x10000 for a 64 KB test, 0x100000 = full)",
-               "0x10000")
+    head("Read flash via OBD (RequestUpload 0x35)")
+    print("  Programming session + login + RequestUpload. Needs the immobiliser\n"
+          "  authenticated: works in the car, or on a bench ECU that is immo-off.\n"
+          "  Verified byte-identical to a bootmode read. It sets the ECU's internal\n"
+          "  flash flag + programming counter in EEPROM but does NOT cause P0602.\n"
+          "  (The 0x23-in-session route was tested and is refused by this ECU;\n"
+          "   it stays on the CLI as 'readflash --via23' for probing only.)")
+    size = ask("Size to read (hex, 0x10000 = 64 KB test, 0x100000 = full 1 MB)",
+               "0x100000")
     try:
         size = int(size, 0)
     except ValueError:
@@ -405,7 +406,7 @@ def act_obd_flash(cfg):
 
 def act_readmem(cfg):
     import med7diag as diag
-    head("Read arbitrary memory via 0x23  [EXPERIMENTAL / diagnostic]")
+    head("Read arbitrary memory via 0x23  [diagnostic]")
     print("  ReadMemoryByAddress in the development session. No login, no flag.\n"
           "  Serves the EEPROM mirror (0x600000) and RAM (0x380000); flash (0x800000)\n"
           "  is refused by this ECU. Useful for probing what the ECU exposes.")
@@ -534,6 +535,168 @@ def boot_read_eeprom(cfg, path):
                               cfg["eeprom_cs_pin"], hex(EEPROM_SIZE)], path, EEPROM_SIZE)
 
 
+def _run_tool_live(cmd, feed=b"\n" * 8):
+    """Startet das ME7BootTool und zeigt die Ausgabe ZEILENWEISE live an,
+    waehrend der Vorgang laeuft. Gibt den gesamten Text zurueck."""
+    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines = []
+    try:
+        if feed:
+            try:
+                proc.stdin.write(feed)
+                proc.stdin.flush()
+            except (BrokenPipeError, OSError):
+                pass
+        for raw in proc.stdout:
+            line = raw.decode(errors="replace").rstrip("\n")
+            print("    " + line, flush=True)
+            lines.append(line)
+        proc.wait()
+    except KeyboardInterrupt:
+        proc.terminate()
+        raise
+    return "\n".join(lines)
+
+
+def boot_write_eeprom(cfg, infile):
+    """Schreibt eine 512-Byte-EEPROM-Datei ueber den Bootmode und verifiziert.
+    Nutzt die Selbst-Verify-Funktion des ME7BootTool und prueft ihr Ergebnis."""
+    tool = ensure_boottool(cfg)
+    if not tool or not require_port(cfg):
+        return False
+    cmd = [sys.executable, os.path.abspath(__file__), "--me7boottool",
+           "--port", cfg["port"], "--tool", tool, str(cfg["boot_baud"]),
+           "-writeeeprom", "-SSC", "1", cfg["eeprom_cs_port"], cfg["eeprom_cs_pin"],
+           os.path.abspath(infile)]
+    print(_c("2", "  $ ME7BootTool " + " ".join([str(cfg["boot_baud"]), "-writeeeprom",
+          "-SSC", "1", cfg["eeprom_cs_port"], cfg["eeprom_cs_pin"],
+          os.path.basename(infile)])))
+    try:
+        out = _run_tool_live(cmd)
+    except KeyboardInterrupt:
+        err("Abgebrochen - der EEPROM-Inhalt kann unvollstaendig sein!")
+        return False
+    low = out.lower()
+    verified = ("verify end" in low) and ("not successful" not in low) and ("not equal" not in low)
+    if verified:
+        ok("Geschrieben und vom ME7BootTool verifiziert.")
+    else:
+        err("Verify nicht bestaetigt. Inhalt pruefen, ggf. Vor-Backup zurueckschreiben.")
+    return verified
+
+
+def act_boot_write_eeprom(cfg):
+    head("Write EEPROM in bootmode  [WRITES THE ECU]")
+    print("  Writes a 512-byte EEPROM image to the 95040 via the bootstrap loader,\n"
+          "  so you can edit the EEPROM without a SOIC clip or desoldering. Use it to\n"
+          "  restore a backup, to clone your own data, or to clear the P0602 flag.\n"
+          "  This overwrites the EEPROM. A verified backup is your safety net.")
+    path = pick_file(cfg, "EEPROM file to write")
+    if not path:
+        return
+    with open(path, "rb") as f:
+        data = f.read()
+    problems = print_analysis(path)
+    if len(data) != EEPROM_SIZE:
+        err(f"Not {EEPROM_SIZE} bytes - refusing to write.")
+        return
+    if problems:
+        warn("This image has the issues above (e.g. bad page checksums).")
+        warn("Writing it may leave the ECU unable to start.")
+        if ask("Type WRITE to override, anything else cancels") != "WRITE":
+            print("  Cancelled.")
+            return
+    if not confirm("Is the ECU powered in bootmode (resistor removed)?"):
+        return
+    if confirm("Make a pre-write backup of the current EEPROM first? (recommended)"):
+        bpath = new_name(cfg, "eeprom_prewrite")
+        if not boot_read_eeprom(cfg, bpath):
+            if not confirm("Pre-write backup failed. Continue WITHOUT it anyway?"):
+                return
+        else:
+            print_analysis(bpath)
+    print(f"\n  About to write {os.path.basename(path)} to the ECU EEPROM.")
+    if not confirm("Proceed with writing?"):
+        print("  Cancelled.")
+        return
+    if boot_write_eeprom(cfg, path):
+        print("  Tip: read it back (menu 'e') and compare (menu 'v') against the file.")
+
+
+def boot_write_flash(cfg, infile):
+    """Schreibt ein 1-MB-Flash-Image ueber den Bootmode (ME7BootTool -writeextflash me7)."""
+    tool = ensure_boottool(cfg)
+    if not tool or not require_port(cfg):
+        return False
+    cmd = [sys.executable, os.path.abspath(__file__), "--me7boottool",
+           "--port", cfg["port"], "--tool", tool, str(cfg["boot_baud"]),
+           "-writeextflash", os.path.abspath(infile), "me7"]
+    print(_c("2", f"  $ ME7BootTool {cfg['boot_baud']} -writeextflash "
+                  f"{os.path.basename(infile)} me7"))
+    print("  (Live-Ausgabe des ME7BootTool; nicht abbrechen, waehrend es schreibt:)")
+    try:
+        out = _run_tool_live(cmd)
+    except KeyboardInterrupt:
+        err("ABGEBROCHEN waehrend des Flash-Schreibens - Flash ist jetzt unvollstaendig!")
+        err("Steuergeraet im Bootmode lassen und dieselbe Datei erneut schreiben.")
+        return False
+    low = out.lower()
+    if "2258" in out:
+        ok("Flash-Chip erkannt (Device-ID 0x2258 = 29F800BB).")
+    else:
+        warn("Erwartete Device-ID 0x2258 nicht in der Ausgabe gesehen.")
+    if "failed" in low or "not successfull" in low or "wrong flash" in low:
+        err("Das ME7BootTool meldet einen Fehler. Siehe Ausgabe oben.")
+        return False
+    return True
+
+
+def act_boot_write_flash(cfg):
+    head("Write FLASH in bootmode  [WRITES THE ECU - 1 MB]")
+    print("  Writes a 1 MB flash image to the 29F800BB via the bootstrap loader\n"
+          "  (erase + program). For cloning onto a donor ECU or restoring a backup.\n"
+          "  This erases and rewrites the flash. Only do it on a bench ECU you can\n"
+          "  recover in bootmode. A verified backup is mandatory.")
+    path = pick_file(cfg, "Flash file to write (1 MB)")
+    if not path:
+        return
+    problems = print_analysis(path)
+    with open(path, "rb") as f:
+        size = len(f.read())
+    if size != FLASH_SIZE:
+        err(f"Not {FLASH_SIZE} bytes - refusing to write.")
+        return
+    if problems:
+        warn("This image has the issues above.")
+        warn("Writing a bad flash image can leave the ECU unable to start (recover in bootmode).")
+        if ask("Type WRITE to override, anything else cancels") != "WRITE":
+            print("  Cancelled.")
+            return
+    if not confirm("Is the ECU powered in bootmode (resistor removed)?"):
+        return
+    if confirm("Make a pre-write backup of the current flash first? (strongly recommended)"):
+        bpath = new_name(cfg, "flash_prewrite")
+        if not boot_read_flash(cfg, bpath):
+            if not confirm("Pre-write backup failed. Continue WITHOUT it anyway?"):
+                return
+    print(f"\n  About to ERASE and WRITE {os.path.basename(path)} to the ECU flash.")
+    print("  Do not interrupt this. It takes several minutes.")
+    if not confirm("Proceed with writing the flash?"):
+        print("  Cancelled.")
+        return
+    if not boot_write_flash(cfg, path):
+        return
+    print("\n  Reading the flash back to verify (this also takes a few minutes) ...")
+    vpath = new_name(cfg, "flash_verify")
+    if boot_read_flash(cfg, vpath):
+        if print_compare(path, vpath):
+            ok("Flash written and verified byte-for-byte.")
+        else:
+            err("Read-back does NOT match the file. Do not trust this write; "
+                "re-write or restore the pre-write backup.")
+
+
 def act_boot_flash(cfg):
     head("Flash lesen (Bootmode, 1 MB)")
     if confirm("Steuergeraet im Bootmode, Widerstand entfernt?"):
@@ -608,9 +771,18 @@ def pick_file(cfg, prompt):
     ans = ask(f"{prompt} (Nummer oder Pfad)")
     if ans.isdigit() and 1 <= int(ans) <= len(files):
         return files[int(ans) - 1]
-    if ans and os.path.exists(os.path.expanduser(ans)):
-        return os.path.expanduser(ans)
-    err("Datei nicht gefunden")
+    # Pfad nachsichtig aufloesen: wie eingegeben, ohne fuehrenden /, im Backup-Ordner,
+    # oder per Dateiname gegen die gelistete Auswahl
+    cands = [os.path.expanduser(ans), ans.lstrip("/"),
+             os.path.join(cfg["backup_dir"], os.path.basename(ans))]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    matches = [f for f in files if os.path.basename(f) == os.path.basename(ans)]
+    if len(matches) == 1:
+        return matches[0]
+    err(f"Datei nicht gefunden: {ans}")
+    print("  Tipp: die Listennummer eingeben, oder den Pfad ohne fuehrenden '/'.")
     return None
 
 
@@ -658,24 +830,144 @@ def act_settings(cfg):
 # Menue
 # ---------------------------------------------------------------------------
 
+PROFILE_KEYS = ("port", "device", "backup_dir", "boot_baud", "boottool",
+                "eeprom_cs_port", "eeprom_cs_pin", "verbose")
+
+
+def act_checksum(cfg):
+    import me7checksum as cs
+    head("Flash checksums: verify / correct (multipoint block)")
+    print("  16-bit word-sum checksums per ME7Sum. Verifying is read-only; correcting\n"
+          "  writes a NEW file (never the ECU) that you can then flash with 'x'.")
+    path = pick_file(cfg, "Flash file (1 MB)")
+    if not path:
+        return
+    with open(path, "rb") as f:
+        data = f.read()
+    if len(data) != FLASH_SIZE:
+        err(f"Not {FLASH_SIZE} bytes.")
+        return
+    start, oklist, bad = cs.verify(data)
+    if start is None:
+        err("No multipoint checksum block found in this image.")
+        return
+    print(f"  Block @0x{start:05X}: {len(oklist)} valid, {len(bad)} invalid")
+    for i, s0, e0, v, calc in bad[:20]:
+        print(f"    0x{s0:06X}-0x{e0:06X}: stored 0x{v:08X} != calc 0x{calc:08X}")
+    if not bad:
+        ok("All multipoint checksums are valid.")
+        return
+    if not confirm("Write a corrected copy?"):
+        return
+    try:
+        fixed, changed = cs.correct(data)
+    except ValueError as e:
+        err(f"Could not correct: {e}")
+        return
+    out = os.path.splitext(path)[0] + "_csum.bin"
+    if os.path.exists(out):
+        out = f"{os.path.splitext(out)[0]}_{time.strftime('%Y%m%d_%H%M%S')}.bin"
+    with open(out, "wb") as f:
+        f.write(fixed)
+    ok(f"{changed} checksum(s) corrected -> {out}")
+    print("  Check it, then write it with menu 'x'. Only the edited region's")
+    print("  checksum changed; verify the ECU starts before relying on it.")
+
+
+def act_flag_reset(cfg):
+    import med7diag as diag
+    head("Reset the flash flag in EEPROM (bootmode)")
+    print("  Reads the EEPROM in bootmode, clears the flash-programmed flag at 0x1E8,\n"
+          "  fixes the page-30 checksum and writes it back. Removes the trace an OBD\n"
+          "  flash read leaves (0x1E8 -> 0x00). No effect if the flag is already clear.")
+    if not confirm("Is the ECU powered in bootmode (resistor removed)?"):
+        return
+    cur = new_name(cfg, "eeprom_preflagreset")
+    if not boot_read_eeprom(cfg, cur):
+        return
+    with open(cur, "rb") as f:
+        data = f.read()
+    try:
+        new, changed = diag.reset_flash_flag(data)
+    except ValueError as e:
+        err(str(e))
+        return
+    if not changed:
+        ok("Flag is already clear - nothing to do.")
+        return
+    out = new_name(cfg, "eeprom_flagcleared")
+    with open(out, "wb") as f:
+        f.write(new)
+    print(f"  Prepared cleared EEPROM: {out}")
+    if confirm("Write it back to the ECU now?"):
+        if boot_write_eeprom(cfg, out):
+            ok("Flash flag reset and written back.")
+
+
+def act_profiles(cfg):
+    head("ECU profiles")
+    profs = cfg.setdefault("profiles", {})
+    if profs:
+        for name, pr in profs.items():
+            mark = "  <- active" if name == cfg.get("active_profile") else ""
+            print(f"   {name}: port={pr.get('port')} dev={pr.get('device')} "
+                  f"baud={pr.get('boot_baud')} cs={pr.get('eeprom_cs_port')}."
+                  f"{str(pr.get('eeprom_cs_pin',''))[3:]}{mark}")
+    else:
+        print("   (no profiles yet)")
+    print("\n  [s] save current settings as profile   [l] load   [d] delete   [Enter] back")
+    action = ask("Action", "")
+    if action == "s":
+        name = ask("Profile name")
+        if not name:
+            return
+        profs[name] = {k: cfg.get(k) for k in PROFILE_KEYS}
+        cfg["active_profile"] = name
+        save_config(cfg)
+        ok(f"Saved profile '{name}'.")
+    elif action == "l":
+        name = ask("Profile to load")
+        if name not in profs:
+            err("No such profile.")
+            return
+        cfg.update({k: profs[name][k] for k in PROFILE_KEYS if k in profs[name]})
+        cfg["active_profile"] = name
+        save_config(cfg)
+        ok(f"Loaded profile '{name}'.")
+    elif action == "d":
+        name = ask("Profile to delete")
+        if profs.pop(name, None) is not None:
+            if cfg.get("active_profile") == name:
+                cfg["active_profile"] = None
+            save_config(cfg)
+            ok(f"Deleted '{name}'.")
+        else:
+            err("No such profile.")
+
+
 MENU = [
     ("K-Line - Steuergeraet laeuft normal", None, None),
     ("i", "Identifikation lesen", act_info),
     ("f", "Fehlerspeicher lesen", act_dtc),
     ("l", "Fehlerspeicher loeschen", act_clear),
     ("k", "Full EEPROM via OBD (mirror + RAM shadow)", act_kwp_eeprom),
-    ("o", "Read flash via OBD  [experimental, in-car only]", act_obd_flash),
-    ("m", "Read memory via 0x23  [experimental / advanced]", act_readmem),
+    ("o", "Flash lesen via OBD (immo-authentifiziert, ohne Öffnen)", act_obd_flash),
+    ("m", "Speicher lesen via 0x23 (Diagnose)", act_readmem),
     ("Bootmode - bench", None, None),
     ("a", "Anleitung Bootmode", act_boot_help),
     ("h", "Bootmode pruefen (Handshake)", act_handshake),
     ("b", "Komplett-Backup: Flash + EEPROM, je 2x mit Pruefung", act_full_backup),
     ("r", "Nur Flash lesen", act_boot_flash),
     ("e", "Nur EEPROM lesen", act_boot_eeprom),
+    ("w", "EEPROM schreiben (aus Datei, mit Backup + Verify)", act_boot_write_eeprom),
+    ("x", "FLASH schreiben (1 MB, aus Datei, mit Backup + Rücklese-Verify)", act_boot_write_flash),
     ("Dateien", None, None),
     ("p", "Dump pruefen", act_check),
     ("v", "Zwei Dumps vergleichen", act_compare),
-    ("Allgemein", None, None),
+    ("c", "Flash-Pruefsummen pruefen/korrigieren", act_checksum),
+    ("Wartung / Allgemein", None, None),
+    ("g", "Flash-Flag im EEPROM zuruecksetzen (Bootmode)", act_flag_reset),
+    ("t", "ECU-Profile verwalten", act_profiles),
     ("s", "Einstellungen", act_settings),
     ("q", "Beenden", None),
 ]

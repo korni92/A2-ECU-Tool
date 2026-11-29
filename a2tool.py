@@ -10,23 +10,33 @@ Werkstatt (Ablage je Steuergeraet, Originale schreibgeschuetzt):
 
 Versuchsstaende (reproduzierbar aus Basis + Aenderungsliste):
   a2tool stand neu NAME STAND --basis o1|s2 [--patch ADR=W[,W..]]... [--uebernahme DATEI:VON-BIS]...
-                   [--notiz TEXT] [--ohne-pruefsumme] [--me7sum-ok]
+                   [--datei KOMPLETT.bin] [--bootbereich] [--notiz TEXT]
+  a2tool stand korrigieren NAME STAND [--neu NAME2] [--ja]   (Pruefsummen -> NEUER Stand, nach Rueckfrage)
   a2tool stand liste NAME | stand zeige NAME STAND | stand diff NAME A B
   a2tool stand sgo NAME STAND [--vorlage oN] [--experimentell]
 
+Pruefsummen: werden bei JEDEM Import/Lesen/Stand/Schreiben geprueft und angezeigt,
+aber NIE automatisch korrigiert. Korrigieren nur ausdruecklich (stand korrigieren /
+pruefsumme korrigieren), immer in eine neue Datei bzw. einen neuen Stand.
+Schreiben mit falscher Pruefsumme nur nach Eingabe von TROTZDEM (--pruefsumme-falsch-ok).
+
 OBD (K-Line, KKL-Kabel) - Programmier-Session, SA2-Login, Download per SGO:
-  a2tool obd lesen   NAME --port P [--groesse 0x80000]           (4MV: Bootloader-Upload)
-  a2tool obd flashen NAME STAND --port P [--trocken] [--pruefen] [--adressiert]
+  a2tool obd lesen   NAME --port P [--groesse 0x80000] [--via23]  (4MV: Bootloader-Upload, MED7: med7diag)
+  a2tool obd flashen NAME STAND --port P [--trocken] [--pruefen] [--adressiert]   (nur 4MV)
   a2tool obd zurueck NAME --port P [--trocken]                    (Original zurueckspielen)
 
-Bootmode (nur ME7/MED7, ME7BootTool):
+Bootmode (nur ME7/MED7, ME7BootTool) - schreibt IMMER den kompletten Flash inkl. Bootbereich:
   a2tool boot lesen    NAME --port P
   a2tool boot schreiben NAME STAND --port P                       (mit Rueckleseprobe)
+  a2tool boot schreiben NAME --datei KOMPLETT.bin --port P        (beliebige BIN, legt Stand an)
+         [--pruefsumme-falsch-ok] [--bootloader-ok]               (Warnungen ohne Rueckfrage)
 
 Einzelwerkzeuge:
   a2tool sgo info DATEI
   a2tool sgo entpacken DATEI AUS.bin [--profil 4mv|med7|me7]
-  a2tool sgo bauen VORLAGE.sgo IMAGE.bin AUS.sgo [--patch ADR=W..]   (4MV: Pruefsumme wird korrigiert)
+  a2tool sgo bauen VORLAGE.sgo IMAGE.bin AUS.sgo [--patch ADR=W..] [--pruefsumme-korrigieren]
+  a2tool pruefsumme pruefen DATEI [--profil P]
+  a2tool pruefsumme korrigieren DATEI AUS.bin [--profil P] [--ja]
   a2tool selbsttest [--dateien ORDNER]
   a2tool umgebung                     (was ist installiert, was fehlt)
   python3 a2gui.py                    (grafische Oberflaeche)
@@ -37,6 +47,7 @@ Lizenz: GPL-3.0-or-later
 import argparse
 import json
 import os
+import re
 import sys
 import time
 
@@ -104,6 +115,52 @@ def port_of(args):
     return p
 
 
+def report_cs(cs, label="Pruefsumme"):
+    """Zeigt ein Pruefergebnis aus checksums.check(). Gibt cs['ok'] zurueck."""
+    if cs.get("ok") is True:
+        ok(f"{label}: stimmt ({cs['text']})")
+    elif cs.get("ok") is False:
+        warn(f"{label}: STIMMT NICHT ({cs['text']})")
+        for f in cs.get("fehler", [])[:12]:
+            say("           " + f)
+        if len(cs.get("fehler", [])) > 12:
+            say(f"           ... und {len(cs['fehler']) - 12} weitere")
+    else:
+        warn(f"{label}: nicht pruefbar ({cs.get('text', '?')})")
+    return cs.get("ok")
+
+
+class Abbruch(Exception):
+    pass
+
+
+def gate_pruefsumme(g, img, a, wort="TROTZDEM"):
+    """Vor jedem Schreiben: pruefen; bei falscher Summe nur nach ausdruecklicher Bestaetigung."""
+    cs = g.pruefe(img)
+    r = report_cs(cs, "Pruefsumme vor dem Schreiben")
+    if r is False:
+        warn("Mit falscher Pruefsumme startet das Steuergeraet evtl. nicht (Notlauf/P0601) - "
+             "korrigieren mit: a2tool stand korrigieren " + g.name + " STAND")
+        if not (getattr(a, "pruefsumme_falsch_ok", False) or
+                confirm_word("Trotzdem mit FALSCHER Pruefsumme schreiben?", wort)):
+            raise Abbruch("Abgebrochen wegen falscher Pruefsumme (nichts geschrieben)")
+        warn("Schreiben mit falscher Pruefsumme ausdruecklich bestaetigt")
+    return cs
+
+
+def gate_bootbereich(g, img, a):
+    n = g.bootbereich_abweichung(img)
+    p = g.profile
+    if not n:
+        return 0
+    warn(f"!!! BOOTBEREICH 0x{p.protected[0]:06X}-0x{p.protected[1]:06X} weicht in {n} Byte vom Original ab !!!")
+    warn("Ein fehlerhafter Bootbereich kann das Steuergeraet so zerstoeren, dass nur noch Bootmode "
+         "(Gehaeuse offen) hilft - und auch das nur, wenn der C167-Bootstrap erreichbar bleibt.")
+    if not (getattr(a, "bootloader_ok", False) or confirm_word("Bootbereich wirklich ueberschreiben?", "BOOTLOADER")):
+        raise Abbruch("Abgebrochen: Bootbereich nicht bestaetigt (nichts geschrieben)")
+    return n
+
+
 # =========================================================================== Geraet / Import
 
 def cmd_geraet(a):
@@ -147,10 +204,8 @@ def cmd_import(a):
     g = Geraet(ROOT, a.name)
     for r in g.importieren(a.datei, a.art, a.notiz or ""):
         ok(f"{r['id']}: {r['art']}, {r['groesse']} Byte, SHA {r['sha256'][:16]}")
-        if r["art"] == "flash" and g.profile.rom_checksum == "4mv":
-            img = g.read_original(r["id"])
-            (ok if checksums.mv4_check(img) else warn)("4MV-ROM-Pruefsumme " +
-                                                        ("stimmt" if checksums.mv4_check(img) else "STIMMT NICHT"))
+        if r["art"] in ("flash", "flash_aus_sgo"):
+            report_cs(g.pruefe(g.read_original(r["id"])))
 
 
 # =========================================================================== Staende
@@ -158,12 +213,39 @@ def cmd_import(a):
 def cmd_stand(a):
     g = Geraet(ROOT, a.name)
     if a.aktion == "neu":
+        if not a.basis:
+            fl = g.flash_originale()
+            if not fl:
+                raise WerkstattError("--basis fehlt und kein Flash-Original vorhanden")
+            a.basis = fl[0]["id"]
         s = g.stand_neu(a.stand, a.basis, a.patch or [], a.uebernahme or [], a.notiz or "",
-                        a.ohne_pruefsumme, a.me7sum_ok)
+                        bootbereich=a.bootbereich, datei=a.datei)
         ok(f"Stand {s['id']} '{s['name']}' aus {s['basis']}: {len(s['aenderungen'])} Aenderung(en), "
-           f"Pruefsumme {s['pruefsumme']['status']}, SHA {s['sha256'][:16]}")
+           f"SHA {s['sha256'][:16]}")
         for ch in s["aenderungen"]:
             say("    " + json.dumps(ch, ensure_ascii=False))
+        if report_cs(s["pruefsumme"]) is False:
+            say(f"  Nicht automatisch korrigiert. Auf Wunsch: a2tool stand korrigieren {g.name} {s['id']}")
+        if s["bootbereich_abweichend"]:
+            warn(f"Bootbereich weicht in {s['bootbereich_abweichend']} Byte vom Original ab - "
+                 "Schreiben nur im Bootmode und nur nach Bestaetigung BOOTLOADER")
+    elif a.aktion == "korrigieren":
+        s = g.stand(a.stand)
+        img = g.stand_image(s)
+        if report_cs(g.pruefe(img), f"Pruefsumme {s['id']}") is True:
+            ok("Nichts zu korrigieren")
+            return
+        new, text = checksums.fix(g.profile.key, img)
+        say(f"  Vorschlag: {text}")
+        _, lines = werkstatt.diff(img, new, g.profile.image_base, 16)
+        for line in lines:
+            say("    " + line)
+        if not confirm(f"Korrigierte Kopie als NEUEN Stand anlegen ({s['id']} bleibt unveraendert)?", a.ja):
+            say("  Abgebrochen, nichts angelegt.")
+            return
+        n = g.stand_korrigieren(s["id"], a.neu)
+        ok(f"Stand {n['id']} '{n['name']}' angelegt")
+        report_cs(n["pruefsumme"])
     elif a.aktion == "liste":
         for s in g.staende():
             say(f"  {s['id']:4s} {s['name']:20s} {s['erstellt']}  Basis {s['basis']:4s}  {s['notiz']}")
@@ -209,8 +291,6 @@ def _preflight(g, s, allow_experimental):
         if b.checksum != sgomod.default_block_checksum(img[o:o + b.size], b):
             raise WerkstattError(f"Blockpruefsumme 0x{b.start:06X} stimmt nicht")
     ok(f"SGO geprueft: {x.name}, {len(x.blocks)} Block/Bloecke, entspricht Stand {s['id']}")
-    if p.rom_checksum == "4mv" and not checksums.mv4_check(img):
-        raise WerkstattError("4MV-ROM-Pruefsumme des Stands stimmt nicht")
     if "belegt (" not in p.obd_flash or p.obd_flash.startswith("teilweise") or "EXPERIMENTELL" in s["sgo"]["art"]:
         warn(f"OBD-Flashen fuer {p.key}: {p.obd_flash}; SGO: {s['sgo']['art']}")
         if not allow_experimental:
@@ -222,11 +302,9 @@ def cmd_obd(a):
     g = Geraet(ROOT, a.name)
     p = g.profile
     if a.aktion == "lesen":
-        if p.key != "4mv":
-            warn("OBD-Lesen ist nur fuer den 4MV im Bootloader belegt; fuer MED7: med7toolbox (o) oder Bootmode")
-            if not a.experimentell:
-                return
         size = int(a.groesse, 0) if a.groesse else p.image_size
+        if p.obd_read_via == "med7diag":
+            return _obd_lesen_med7diag(g, a, size)
         logp = g.protokoll_pfad("obd_lesen")
         log = flash.Logger(logp)
         from a2ecu import kline
@@ -244,8 +322,13 @@ def cmd_obd(a):
         if len(data) == p.image_size:
             for r in g.importieren(out, "flash", "OBD gelesen"):
                 ok(f"Original {r['id']} (SHA {r['sha256'][:16]})")
+            report_cs(g.pruefe(data), "Pruefsumme des gelesenen Flash")
         log.close()
         return
+
+    if not p.obd_write and not a.trocken:
+        raise WerkstattError(f"{p.key}: Schreiben ueber OBD nicht vorgesehen ({p.obd_flash}). "
+                             f"Bootmode: a2tool boot schreiben {g.name} STAND --port ...")
 
     if a.aktion == "zurueck":
         s = g.rueckweg_stand()
@@ -256,6 +339,13 @@ def cmd_obd(a):
 
     s = g.stand(a.stand)
     x, img = _preflight(g, s, a.experimentell)
+    if s.get("bootbereich_abweichend"):
+        warn("Der Stand aendert den Bootbereich - das ist NICHT in der SGO enthalten (OBD schreibt den "
+             "Bootbereich nie). Bootbereich nur im Bootmode.")
+    if a.trocken:
+        report_cs(g.pruefe(img), "Pruefsumme (Trockenlauf, kein Halt)")
+    else:
+        gate_pruefsumme(g, img, a)
     im = g.meta.get("im_steuergeraet")
     say(f"\n  Ziel:   {g.name} ({p.title})\n  Stand:  {s['id']} '{s['name']}' SHA {s['sha256'][:16]}\n"
         f"  Zuletzt im Steuergeraet: {im['stand'] if im else 'unbekannt'}")
@@ -317,6 +407,35 @@ def cmd_obd(a):
         say(f"  Protokoll: {logp}\n  Danach Zuendung aus, 10 s warten, Zuendung an.")
 
 
+def _obd_lesen_med7diag(g, a, size):
+    """MED7/ME7: Flash ueber OBD mit med7diag lesen (RequestUpload 0x35 oder --via23)."""
+    import subprocess
+    p = g.profile
+    out = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_obd_flash.bin")
+    cmd = [sys.executable, os.path.join(HERE, "med7diag.py"), "--port", port_of(a)]
+    if a.verbose:
+        cmd.append("-v")
+    if a.via23:
+        cmd.append("--via23")
+    cmd += ["readflash", hex(size), out]
+    say("  $ med7diag " + " ".join(cmd[2:]))
+    if not a.via23:
+        warn("RequestUpload setzt bei MED7 das Programmier-Flag im EEPROM (0x1E8); Flash-Inhalt bleibt "
+             "unveraendert. Zuruecksetzen: med7toolbox Menue 't' (Bootmode).")
+    subprocess.run(cmd, stdin=subprocess.DEVNULL)
+    if not os.path.exists(out):
+        raise WerkstattError("med7diag hat keine Datei geschrieben (siehe Ausgabe oben)")
+    with open(out, "rb") as f:
+        data = f.read()
+    ok(f"{len(data)} Byte gelesen, SHA {werkstatt.sha256(data)[:16]} -> {out}")
+    if len(data) != p.image_size:
+        warn(f"Groesse {len(data)} statt {p.image_size} - nicht als Original importiert")
+        return 1
+    for r in g.importieren(out, "flash", "OBD gelesen (med7diag)"):
+        ok(f"Original {r['id']} (SHA {r['sha256'][:16]})")
+    report_cs(g.pruefe(data), "Pruefsumme des gelesenen Flash")
+
+
 # =========================================================================== Bootmode
 
 def cmd_boot(a):
@@ -336,16 +455,42 @@ def cmd_boot(a):
             raise WerkstattError("Lesen fehlgeschlagen")
         for r in g.importieren(out, "flash", "Bootmode gelesen"):
             ok(f"{r['id']} SHA {r['sha256'][:16]}")
+        with open(out, "rb") as f:
+            report_cs(g.pruefe(f.read()), "Pruefsumme des gelesenen Flash")
         return
-    s = g.stand(a.stand)
     rw_ok, rw = g.rueckweg()
     (ok if rw_ok else fail)("Rueckweg: " + rw)
     if not rw_ok:
         raise WerkstattError("Ohne Original wird nicht geschrieben")
+    if a.datei:
+        if a.stand:
+            raise WerkstattError("Entweder STAND oder --datei angeben")
+        h = werkstatt.sha256(g._load_foreign(a.datei))
+        same = [x for x in g.staende() if x["sha256"] == h]
+        if same:
+            s = same[0]
+            ok(f"Datei entspricht schon Stand {s['id']} '{s['name']}' - wird verwendet")
+        else:
+            base = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.splitext(os.path.basename(a.datei))[0])[:40]
+            name, i = f"datei_{base}", 1
+            while any(x["name"] == name for x in g.staende()):
+                i += 1
+                name = f"datei_{base}_{i}"
+            s = g.stand_neu(name, g.flash_originale()[0]["id"], datei=a.datei, bootbereich=True,
+                            notiz=f"komplette Datei {a.datei}")
+            ok(f"Datei als Stand {s['id']} '{s['name']}' abgelegt (SHA {s['sha256'][:16]})")
+    elif a.stand:
+        s = g.stand(a.stand)
+    else:
+        raise WerkstattError("STAND oder --datei angeben")
     img_path = os.path.join(g.root, "staende", s["ordner"], "image.bin")
     img = g.stand_image(s)
-    if s["pruefsumme"]["status"].startswith("NICHT"):
-        warn("Stand mit NICHT korrigierter Pruefsumme")
+    say(f"  Bootmode schreibt den KOMPLETTEN Flash 0x{p.image_base:06X}-0x{p.image_base + p.image_size - 1:06X} "
+        f"inkl. Bootbereich 0x{p.protected[0]:06X}-0x{p.protected[1]:06X}.")
+    gate_pruefsumme(g, img, a)
+    n_boot = gate_bootbereich(g, img, a)
+    if not n_boot:
+        ok("Bootbereich identisch mit dem Original")
     if not confirm_word(f"Bootmode: kompletter Flash wird geloescht und mit Stand {s['id']} beschrieben.", "SCHREIBEN"):
         say("  Abgebrochen.")
         return
@@ -392,6 +537,8 @@ def cmd_sgo(a):
         p = profiles.get(a.profil or profiles.guess_from_sgo(x))
         with open(a.image, "rb") as f:
             img = bytearray(f.read())
+        if len(img) != p.image_size:
+            raise WerkstattError(f"Image hat {len(img)} Byte, {p.key} erwartet {p.image_size}")
         for spec in a.patch or []:
             adr, vals = spec.split("=")
             adr = int(adr, 0)
@@ -399,15 +546,68 @@ def cmd_sgo(a):
             vals = bytes(int(v, 0) for v in vals.split(","))
             say(f"  Patch 0x{p.image_base + off:06X}: {img[off:off + len(vals)].hex(' ')} -> {vals.hex(' ')}")
             img[off:off + len(vals)] = vals
-        if p.rom_checksum == "4mv":
-            old, new = checksums.mv4_fix(img)
-            say(f"  4MV-ROM-Pruefsumme {old[0]:04X} -> {new[0]:04X}")
-        elif a.patch:
-            warn("ME7/MED7: interne Pruefsummen werden nicht korrigiert (ME7Sum)")
+        cs = checksums.check(p.key, img)
+        if report_cs(cs) is False:
+            if a.pruefsumme_korrigieren:
+                img, text = checksums.fix(p.key, img)
+                ok("Auf Wunsch korrigiert: " + text)
+                report_cs(checksums.check(p.key, img))
+            else:
+                warn("Nicht korrigiert. Auf Wunsch: --pruefsumme-korrigieren")
         new = x.rebuild(img, p.image_base, sgomod.default_block_checksum)
         with open(a.aus, "wb") as f:
             f.write(new.raw)
         ok(f"{a.aus} SHA {werkstatt.sha256(new.raw)[:16]}" + ("  (identisch mit Vorlage)" if new.raw == x.raw else ""))
+
+
+# =========================================================================== Pruefsumme (Einzelwerkzeug)
+
+def _profil_fuer_datei(data, profil):
+    if profil:
+        return profiles.get(profil)
+    if data[:17] == sgomod.MAGIC:
+        return profiles.get(profiles.guess_from_sgo(sgomod.Sgo.parse(data)))
+    for p in profiles.PROFILES.values():
+        if len(data) == p.image_size:
+            return p
+    raise WerkstattError(f"Profil fuer {len(data)} Byte unklar - --profil angeben")
+
+
+def cmd_pruefsumme(a):
+    with open(a.datei, "rb") as f:
+        data = f.read()
+    p = _profil_fuer_datei(data, a.profil)
+    if data[:17] == sgomod.MAGIC:
+        data = bytes(sgomod.Sgo.parse(data).image(p.image_base, p.image_size))
+    elif p.key == "4mv" and b"AMERLL IoBtoM4" in data:
+        data = bytes(b for i in range(0, len(data), 2) for b in (data[i + 1], data[i]))
+        say("  (16-bit wortgetauschtes Leseformat erkannt und gedreht)")
+    say(f"  {a.datei}: Profil {p.key}, {len(data)} Byte")
+    r = report_cs(checksums.check(p.key, data))
+    if p.key in ("med7", "me7") and checksums.me7sum_available():
+        okm, txt = checksums.me7sum_second_opinion(data)
+        (ok if okm else warn)("ME7Sum (zweite Meinung): " + txt)
+    if a.aktion == "pruefen":
+        return 0 if r is not False else 1
+    if not a.aus:
+        raise WerkstattError("korrigieren braucht eine Ausgabedatei: a2tool pruefsumme korrigieren DATEI AUS.bin")
+    if os.path.abspath(a.aus) == os.path.abspath(a.datei):
+        raise WerkstattError("Ausgabedatei muss eine neue Datei sein - das Original bleibt unveraendert")
+    if r is True:
+        ok("Nichts zu korrigieren")
+        return 0
+    new, text = checksums.fix(p.key, data)
+    say("  Vorschlag: " + text)
+    _, lines = werkstatt.diff(data, new, p.image_base, 16)
+    for line in lines:
+        say("    " + line)
+    if not confirm(f"Korrigierte Kopie nach {a.aus} schreiben?", a.ja):
+        say("  Abgebrochen, nichts geschrieben.")
+        return 1
+    with open(a.aus, "wb") as f:
+        f.write(new)
+    ok(f"{a.aus} SHA {werkstatt.sha256(new)[:16]}")
+    report_cs(checksums.check(p.key, new))
 
 
 # =========================================================================== Selbsttest
@@ -491,7 +691,7 @@ def build_parser():
     p.set_defaults(fn=cmd_import)
 
     p = sub.add_parser("stand")
-    p.add_argument("aktion", choices=["neu", "liste", "zeige", "diff", "sgo"])
+    p.add_argument("aktion", choices=["neu", "korrigieren", "liste", "zeige", "diff", "sgo"])
     p.add_argument("name")
     p.add_argument("stand", nargs="?")
     p.add_argument("b", nargs="?")
@@ -499,8 +699,10 @@ def build_parser():
     p.add_argument("--patch", action="append")
     p.add_argument("--uebernahme", action="append")
     p.add_argument("--notiz")
-    p.add_argument("--ohne-pruefsumme", action="store_true")
-    p.add_argument("--me7sum-ok", action="store_true")
+    p.add_argument("--datei", help="komplettes Flash-Image (.bin/.sgo) als Inhalt des Stands")
+    p.add_argument("--bootbereich", action="store_true", help="Aenderungen im Bootbereich erlauben (nur Bootmode)")
+    p.add_argument("--neu", help="korrigieren: Name des neuen Stands")
+    p.add_argument("--ja", action="store_true", help="korrigieren: ohne Rueckfrage")
     p.add_argument("--vorlage")
     p.add_argument("--experimentell", action="store_true")
     p.set_defaults(fn=cmd_stand)
@@ -514,6 +716,8 @@ def build_parser():
     p.add_argument("--trocken", action="store_true", help="gegen simuliertes Steuergeraet, ohne Hardware")
     p.add_argument("--pruefen", action="store_true", help="nach dem Flashen zuruecklesen und vergleichen")
     p.add_argument("--experimentell", action="store_true")
+    p.add_argument("--via23", action="store_true", help="MED7 lesen: 0x23 statt RequestUpload (Hypothese)")
+    p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.set_defaults(fn=cmd_obd)
 
     p = sub.add_parser("boot")
@@ -523,6 +727,9 @@ def build_parser():
     p.add_argument("--port")
     p.add_argument("--baud", type=int, default=57600)
     p.add_argument("--tool", default="C167BootTool/ME7BootTool.py")
+    p.add_argument("--datei", help="komplette BIN-Datei schreiben (inkl. Bootbereich)")
+    p.add_argument("--pruefsumme-falsch-ok", action="store_true")
+    p.add_argument("--bootloader-ok", action="store_true")
     p.set_defaults(fn=cmd_boot)
 
     p = sub.add_parser("sgo")
@@ -532,7 +739,16 @@ def build_parser():
     p.add_argument("aus2", nargs="?")
     p.add_argument("--profil", choices=list(profiles.PROFILES))
     p.add_argument("--patch", action="append")
+    p.add_argument("--pruefsumme-korrigieren", action="store_true")
     p.set_defaults(fn=cmd_sgo)
+
+    p = sub.add_parser("pruefsumme")
+    p.add_argument("aktion", choices=["pruefen", "korrigieren"])
+    p.add_argument("datei")
+    p.add_argument("aus", nargs="?")
+    p.add_argument("--profil", choices=list(profiles.PROFILES))
+    p.add_argument("--ja", action="store_true")
+    p.set_defaults(fn=cmd_pruefsumme)
 
     p = sub.add_parser("umgebung")
     p.set_defaults(fn=cmd_umgebung)
@@ -550,6 +766,9 @@ def main(argv=None):
         a.vorlage, a.image, a.aus = a.datei, a.aus, a.aus2
     try:
         return a.fn(a) or 0
+    except Abbruch as e:
+        warn(str(e))
+        return 1
     except (WerkstattError, flash.FlashAbort, ValueError, KeyError) as e:
         fail(str(e))
         return 1

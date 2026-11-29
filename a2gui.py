@@ -55,14 +55,26 @@ def parse_bytes(text):
     return out
 
 
-def check_range(profile, adr, n):
+def cs_text(st):
+    """Kurztext der gespeicherten Pruefsummen-Pruefung eines Stands."""
+    c = st.get("pruefsumme") or {}
+    if "ok" in c:
+        t = {True: "stimmt", False: "FALSCH", None: "nicht pruefbar"}[c["ok"]]
+    else:
+        t = c.get("status", "-")  # Staende aus aelteren Versionen
+    if st.get("bootbereich_abweichend"):
+        t += ", BOOT geaendert"
+    return t
+
+
+def check_range(profile, adr, n, boot_ok=False):
     """Gibt (offset, fehlertext|None) zurueck - wie werkstatt._check_patch."""
     base = profile.image_base
     off = adr - base if adr >= base else adr
     if off < 0 or off + n > profile.image_size:
         return off, f"ausserhalb des Images (0x{base:06X}-0x{base + profile.image_size - 1:06X})"
     ps, pe = profile.protected[0] - base, profile.protected[1] - base
-    if not (off + n - 1 < ps or off > pe):
+    if not boot_ok and not (off + n - 1 < ps or off > pe):
         return off, f"im geschuetzten Bootbereich 0x{profile.protected[0]:06X}-0x{profile.protected[1]:06X}"
     return off, None
 
@@ -167,19 +179,26 @@ class NewStandDialog(Dialog):
         ttk.Label(b, text="Notiz:").grid(row=4, column=0, sticky="w", pady=(6, 0))
         self.notiz = tk.StringVar()
         ttk.Entry(b, textvariable=self.notiz, width=60).grid(row=4, column=1, columnspan=3, sticky="we", pady=(6, 0))
-        self.ohne = tk.BooleanVar()
-        self.me7ok = tk.BooleanVar()
+        df = ttk.Frame(b)
+        df.grid(row=5, column=0, columnspan=4, sticky="we", pady=(6, 0))
+        ttk.Label(df, text="Komplette Datei (optional):").pack(side="left")
+        self.datei = tk.StringVar()
+        ttk.Entry(df, textvariable=self.datei, width=40).pack(side="left", padx=4, fill="x", expand=True)
+        ttk.Button(df, text="...", width=3, command=lambda: self.datei.set(
+            filedialog.askopenfilename(parent=self, title="Komplettes Flash-Image (BIN/SGO)") or self.datei.get())
+        ).pack(side="left")
+        self.datei.trace_add("write", lambda *a: self.validate())
         cs = ttk.Frame(b)
-        cs.grid(row=5, column=0, columnspan=4, sticky="w")
-        if self.p.rom_checksum == "4mv":
-            ttk.Label(cs, text="4MV-ROM-Pruefsumme wird automatisch korrigiert.", foreground="gray").pack(side="left")
-        else:
-            ttk.Checkbutton(cs, text="mit ME7Sum korrigiert (bestaetigt)", variable=self.me7ok,
-                            command=self.validate).pack(side="left")
-            ttk.Checkbutton(cs, text="ohne Pruefsummenkorrektur", variable=self.ohne,
-                            command=self.validate).pack(side="left", padx=10)
+        cs.grid(row=6, column=0, columnspan=4, sticky="w", pady=(4, 0))
+        self.boot = tk.BooleanVar()
+        if self.p.bootmode:
+            ttk.Checkbutton(cs, text="Aenderungen im Bootbereich erlauben (nur Bootmode, mit Warnung)",
+                            variable=self.boot, command=self.validate).pack(anchor="w")
+        ttk.Label(cs, text="Pruefsummen werden geprueft und angezeigt, aber nicht veraendert. "
+                           "Korrigieren danach mit 'Pruefsumme korrigieren' (legt einen neuen Stand an).",
+                  foreground="gray", wraplength=560, justify="left").pack(anchor="w")
         self.msg = ttk.Label(b, text="", foreground="red", wraplength=560, justify="left")
-        self.msg.grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.msg.grid(row=7, column=0, columnspan=4, sticky="w", pady=(6, 0))
         b.columnconfigure(1, weight=1)
         self.buttons("Stand anlegen")
         self.name.trace_add("write", lambda *a: self.validate())
@@ -247,7 +266,7 @@ class NewStandDialog(Dialog):
             try:
                 adr = parse_int(r["adr"].get())
                 vals = parse_bytes(r["val"].get())
-                off, e = check_range(self.p, adr, len(vals))
+                off, e = check_range(self.p, adr, len(vals), self.boot.get())
                 if e:
                     raise ValueError(e)
                 for a0, n0 in used:
@@ -265,16 +284,24 @@ class NewStandDialog(Dialog):
                 a, e = parse_int(r["von"].get()), parse_int(r["bis"].get())
                 if e < a:
                     raise ValueError("Ende vor Anfang")
-                _, er = check_range(self.p, a, e - a + 1)
+                _, er = check_range(self.p, a, e - a + 1, self.boot.get())
                 if er:
                     raise ValueError(er)
                 r["info"].config(text=f"{e - a + 1} Byte", foreground="gray")
             except ValueError as ex:
                 r["info"].config(text=str(ex), foreground="red")
                 errs.append(f"Uebernahme {i}: {ex}")
-        changed = bool(self.prows or self.urows)
-        if self.p.rom_checksum == "me7sum" and changed and not (self.ohne.get() or self.me7ok.get()):
-            errs.append("MED7: Pruefsummen mit ME7Sum korrigieren und bestaetigen oder 'ohne Korrektur' waehlen")
+        d = self.datei.get().strip()
+        if d:
+            if not os.path.isfile(d):
+                errs.append("Komplette Datei: nicht gefunden")
+            else:
+                try:
+                    img = self.g._load_foreign(d)
+                    if self.g.bootbereich_abweichung(img) and not self.boot.get():
+                        errs.append("Komplette Datei aendert den Bootbereich - nur mit 'Bootbereich erlauben'")
+                except (WerkstattError, ValueError) as ex:
+                    errs.append(f"Komplette Datei: {ex}")
         self.msg.config(text="\n".join(errs))
         self.ok_btn.state(["disabled"] if errs else ["!disabled"])
 
@@ -287,10 +314,10 @@ class NewStandDialog(Dialog):
             args += ["--uebernahme", f"{r['file'].get()}:0x{parse_int(r['von'].get()):X}-0x{parse_int(r['bis'].get()):X}"]
         if self.notiz.get():
             args += ["--notiz", self.notiz.get()]
-        if self.ohne.get():
-            args.append("--ohne-pruefsumme")
-        if self.me7ok.get():
-            args.append("--me7sum-ok")
+        if self.datei.get().strip():
+            args += ["--datei", self.datei.get().strip()]
+        if self.boot.get():
+            args.append("--bootbereich")
         self.result = args
         self.destroy()
 
@@ -407,8 +434,9 @@ class App(tk.Tk):
         boot.pack(side="left", padx=8)
         self.b_bread = ttk.Button(boot, text="Flash lesen", command=self.boot_read)
         self.b_bwrite = ttk.Button(boot, text="Stand schreiben ...", command=self.boot_write)
-        self.b_bread.pack(side="left", padx=2)
-        self.b_bwrite.pack(side="left", padx=2)
+        self.b_bfile = ttk.Button(boot, text="BIN-Datei schreiben ...", command=self.boot_write_file)
+        for b in (self.b_bread, self.b_bwrite, self.b_bfile):
+            b.pack(side="left", padx=2)
 
         pw = ttk.PanedWindow(self, orient="vertical")
         pw.pack(fill="both", expand=True, padx=6, pady=6)
@@ -431,8 +459,8 @@ class App(tk.Tk):
         sf.pack(fill="both", expand=True, pady=(6, 0))
         self.stv = ttk.Treeview(sf, columns=("name", "basis", "aend", "pruef", "sgo", "flash", "notiz"),
                                 show="headings", height=6, selectmode="extended")
-        for c, t, w in (("name", "Name", 140), ("basis", "Basis", 50), ("aend", "Aend.", 50), ("pruef", "Pruefsumme", 160),
-                        ("sgo", "SGO", 170), ("flash", "geflasht", 60), ("notiz", "Notiz", 280)):
+        for c, t, w in (("name", "Name", 140), ("basis", "Basis", 50), ("aend", "Aend.", 50), ("pruef", "Pruefsumme", 200),
+                        ("sgo", "SGO", 170), ("flash", "geflasht", 60), ("notiz", "Notiz", 240)):
             self.stv.heading(c, text=t)
             self.stv.column(c, width=w, anchor="w")
         self.stv.pack(side="left", fill="both", expand=True)
@@ -443,7 +471,8 @@ class App(tk.Tk):
         self.b_sgo = ttk.Button(sb, text="SGO bauen", command=self.build_sgo)
         self.b_diff = ttk.Button(sb, text="2 vergleichen", command=self.do_diff)
         self.b_show = ttk.Button(sb, text="Details", command=self.show_stand)
-        for b in (self.b_new, self.b_sgo, self.b_diff, self.b_show):
+        self.b_fix = ttk.Button(sb, text="Summe korrigieren ...", command=self.fix_checksum)
+        for b in (self.b_new, self.b_sgo, self.b_diff, self.b_show, self.b_fix):
             b.pack(fill="x", pady=1)
 
         lower = ttk.Frame(pw)
@@ -505,7 +534,7 @@ class App(tk.Tk):
             self.update_buttons()
             return
         p = self.g.profile
-        self.dev_info.config(text=f"{p.title}  |  {p.hw_hint}  |  Bootbereich gesperrt 0x{p.protected[0]:06X}-0x{p.protected[1]:06X}"
+        self.dev_info.config(text=f"{p.title}  |  {p.hw_hint}  |  Bootbereich 0x{p.protected[0]:06X}-0x{p.protected[1]:06X}"
                                   f"  |  OBD-Flashen: {p.obd_flash}")
         try:
             ok, txt = self.g.rueckweg()
@@ -521,7 +550,7 @@ class App(tk.Tk):
             self.orig.insert("", "end", iid=o["id"], values=(o["art"], o["groesse"], o["sha256"][:16], f"{o['id']}  {o['datei']}"))
         for s in self.g.staende():
             self.stv.insert("", "end", iid=s["id"], values=(
-                f"{s['id']} {s['name']}", s["basis"], len(s["aenderungen"]), s["pruefsumme"]["status"],
+                f"{s['id']} {s['name']}", s["basis"], len(s["aenderungen"]), cs_text(s),
                 (s["sgo"] or {}).get("art", "-"), len(s["geflasht"]), s["notiz"]))
         keep &= set(self.stv.get_children())
         if keep:
@@ -558,18 +587,23 @@ class App(tk.Tk):
             reasons.append("pyserial fehlt: Hardware-Aktionen gesperrt")
         elif g and not port_ok:
             reasons.append("kein Port gewaehlt")
-        st(self.b_read, g and hw and p.key == "4mv", None)
+        st(self.b_read, g and hw and (p.key == "4mv" or p.obd_read_via == "med7diag"), None)
+        st(self.b_fix, len(sel) == 1 and (sel[0].get("pruefsumme") or {}).get("ok") is False, None)
         has_sgo = len(sel) == 1 and bool(sel[0].get("sgo"))
+        obd_w = bool(g and p.obd_write)
         st(self.b_dry, has_sgo and rw_ok, None)
-        st(self.b_flash, has_sgo and rw_ok and hw, None)
-        st(self.b_back, g and rw_ok and hw, None)
-        if len(sel) == 1 and not has_sgo:
+        st(self.b_flash, obd_w and has_sgo and rw_ok and hw, None)
+        st(self.b_back, obd_w and g and rw_ok and hw, None)
+        if g and not obd_w:
+            reasons.append(f"{p.key}: Schreiben nur im Bootmode")
+        elif len(sel) == 1 and not has_sgo:
             reasons.append("Flashen: fuer den gewaehlten Stand erst 'SGO bauen'")
         if g and not rw_ok:
             reasons.append("Flashen gesperrt: kein Original-Flash als Rueckweg")
         boot_ok = bool(g and p.bootmode and hw and self.env_ok("ME7BootTool"))
         st(self.b_bread, boot_ok, None)
         st(self.b_bwrite, boot_ok and len(sel) == 1 and rw_ok, None)
+        st(self.b_bfile, boot_ok and rw_ok, None)
         if g and p.bootmode and not self.env_ok("ME7BootTool"):
             reasons.append("Bootmode: ME7BootTool fehlt (siehe Umgebung)")
         self.b_stop.state(["!disabled"] if busy else ["disabled"])
@@ -703,9 +737,49 @@ class App(tk.Tk):
         self.run(["stand", "zeige", self.g.name, self.selected()[0]["id"]])
 
     def obd_read(self):
-        if messagebox.askyesno("Flash lesen", "Zuendung an, Motor aus.\nGelesen wird ueber den Bootloader "
-                                              "(Programmier-Session, Login). Danach Zuendung aus/an.\n\nStarten?", parent=self):
+        txt = ("Zuendung an, Motor aus.\nGelesen wird ueber den Bootloader (Programmier-Session, Login). "
+               "Danach Zuendung aus/an.")
+        if self.g.profile.obd_read_via == "med7diag":
+            txt += ("\n\nMED7: RequestUpload setzt das Programmier-Flag im EEPROM (0x1E8). Der Flash-Inhalt "
+                    "bleibt unveraendert; zuruecksetzen im Bootmode (med7toolbox 't').")
+        if messagebox.askyesno("Flash lesen", txt + "\n\nStarten?", parent=self):
             self.run(["obd", "lesen", self.g.name] + self.conn_args())
+
+    # Pruefsummen / Bootbereich: Rueckfragen im Fenster, a2tool bekommt dann die Flags
+    def write_gates(self, img):
+        """Gibt die Zusatzflags zurueck oder None bei Abbruch."""
+        flags = []
+        cs = self.g.pruefe(img)
+        if cs["ok"] is False:
+            text = ("Die Pruefsumme STIMMT NICHT:\n" + cs["text"] + "\n" + "\n".join(cs["fehler"][:6]) +
+                    "\n\nMit falscher Pruefsumme startet das Steuergeraet evtl. nicht. Besser vorher "
+                    "'Pruefsumme korrigieren'.\nTrotzdem schreiben?")
+            if not ConfirmWordDialog(self, "Pruefsumme falsch", text, "TROTZDEM").run():
+                return None
+            flags.append("--pruefsumme-falsch-ok")
+        elif cs["ok"] is None:
+            if not messagebox.askyesno("Pruefsumme", f"Pruefsumme nicht pruefbar ({cs['text']}).\nWeiter?", parent=self):
+                return None
+        return flags
+
+    def boot_gate(self, img):
+        n = self.g.bootbereich_abweichung(img)
+        if not n:
+            return []
+        p = self.g.profile
+        text = (f"ACHTUNG: Der Bootbereich 0x{p.protected[0]:06X}-0x{p.protected[1]:06X} weicht in {n} Byte "
+                "vom Original ab.\nEin fehlerhafter Bootbereich kann das Steuergeraet unbrauchbar machen; "
+                "dann hilft nur noch Bootmode.\n\nBootbereich wirklich ueberschreiben?")
+        return ["--bootloader-ok"] if ConfirmWordDialog(self, "Bootbereich", text, "BOOTLOADER").run() else None
+
+    def fix_checksum(self):
+        s = self.selected()[0]
+        c = s.get("pruefsumme") or {}
+        if messagebox.askyesno("Pruefsumme korrigieren",
+                               f"Stand {s['id']} '{s['name']}': {c.get('text', '')}\n\n"
+                               "Korrigierte Kopie als NEUEN Stand anlegen? Der Stand selbst bleibt unveraendert.",
+                               parent=self):
+            self.run(["stand", "korrigieren", self.g.name, s["id"], "--ja"])
 
     def obd_flash(self, dry=False):
         s = self.selected()[0]
@@ -722,10 +796,13 @@ class App(tk.Tk):
         text = (f"Steuergeraet {self.g.name} ({self.g.profile.title})\nStand {s['id']} '{s['name']}', "
                 f"SHA {s['sha256'][:16]}\nSGO: {s['sgo']['art']}\n\nDer Programmbereich wird geloescht und neu "
                 "beschrieben. Zuendung an, Motor aus, Ladegeraet an der Batterie.")
+        gates = self.write_gates(self.g.stand_image(s))
+        if gates is None:
+            return
         if ConfirmWordDialog(self, "Stand flashen", text, "FLASHEN").run():
             if self.pruefen.get():
                 args.append("--pruefen")
-            self.run(args + self.conn_args(), stdin_text="FLASHEN\n")
+            self.run(args + gates + self.conn_args(), stdin_text="FLASHEN\n")
 
     def obd_back(self):
         args = ["obd", "zurueck", self.g.name]
@@ -741,10 +818,33 @@ class App(tk.Tk):
 
     def boot_write(self):
         s = self.selected()[0]
-        text = (f"Bootmode: der KOMPLETTE Flash von {self.g.name} wird geloescht und mit Stand {s['id']} '{s['name']}' "
-                f"beschrieben, danach zurueckgelesen.\nPruefsumme: {s['pruefsumme']['status']}")
+        img = self.g.stand_image(s)
+        self._boot_write(img, ["boot", "schreiben", self.g.name, s["id"]], f"Stand {s['id']} '{s['name']}'")
+
+    def boot_write_file(self):
+        path = filedialog.askopenfilename(parent=self, title="Komplettes Flash-Image schreiben (BIN/SGO)",
+                                          filetypes=[("Flash/SGO", "*.bin *.BIN *.ori *.sgo *.SGO"), ("alle", "*")])
+        if not path:
+            return
+        try:
+            img = self.g._load_foreign(path)
+        except (WerkstattError, ValueError) as e:
+            messagebox.showerror("Datei", str(e), parent=self)
+            return
+        self._boot_write(img, ["boot", "schreiben", self.g.name, "--datei", path],
+                         f"Datei {os.path.basename(path)} (wird als Stand abgelegt)")
+
+    def _boot_write(self, img, args, was):
+        gates = self.write_gates(img)
+        if gates is None:
+            return
+        b = self.boot_gate(img)
+        if b is None:
+            return
+        text = (f"Bootmode: der KOMPLETTE Flash von {self.g.name} inkl. Bootbereich wird geloescht und mit {was} "
+                f"beschrieben, danach zurueckgelesen.\nBootbereich: {'GEAENDERT' if b else 'wie Original'}")
         if ConfirmWordDialog(self, "Bootmode schreiben", text, "SCHREIBEN").run():
-            self.run(["boot", "schreiben", self.g.name, s["id"], "--port", self.port.get()], stdin_text="SCHREIBEN\n")
+            self.run(args + gates + b + ["--port", self.port.get()], stdin_text="SCHREIBEN\n")
 
 
 def main():

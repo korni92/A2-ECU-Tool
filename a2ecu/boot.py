@@ -36,13 +36,23 @@ def read_flash(port, tool, baud, size, out_path, auto_answer=True):
 
 
 def write_flash(port, tool, baud, image_path, log=print):
-    """Schreibt das Image im Bootmode. stdin = /dev/null: keine Rueckfrage wird bestaetigt."""
-    r = subprocess.run(_cmd(port, tool, baud, ["-writeextflash", image_path, "me7"]),
-                       stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    out = (r.stdout or "") + (r.stderr or "")
-    for line in out.splitlines()[-25:]:
-        log("  | " + line)
-    ok = "write extFlash successfull" in out and "EOFError" not in out
-    if "EOFError" in out:
+    """Schreibt das Image (kompletter Flash inkl. Bootbereich) im Bootmode.
+    stdin = /dev/null: keine Rueckfrage des Tools wird bestaetigt. Ausgabe live."""
+    proc = subprocess.Popen(_cmd(port, tool, baud, ["-writeextflash", os.path.abspath(image_path), "me7"]),
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    lines = []
+    for raw in proc.stdout:
+        for part in raw.decode(errors="replace").replace("\r", "\n").splitlines():
+            if part.strip():
+                log("  | " + part)
+                lines.append(part)
+    proc.wait()
+    out = "\n".join(lines)
+    low = out.lower()
+    if "2258" not in out:
+        log("  Hinweis: Device-ID 0x2258 (29F800BB) nicht in der Ausgabe gesehen.")
+    ok = ("write extflash successfull" in low and "eoferror" not in low
+          and "not successfull" not in low and "failed" not in low)
+    if "eoferror" in low:
         log("  Abbruch: das Tool hat eine Rueckfrage gestellt (Chip-ID oder Groesse). Nichts bestaetigt.")
     return ok, out

@@ -14,7 +14,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import time
 
@@ -110,7 +109,8 @@ class Geraet:
             covered = [(b.start, b.end) for b in s.blocks
                        if p.image_base <= b.start and b.end < p.image_base + p.image_size]
             img_rec, _ = self._store_original(bytes(img), base + ".image.bin", "flash_aus_sgo", f"{rec['id']} entpackt",
-                                              {"bereiche": [[a, e] for a, e in covered], "notiz": notiz})
+                                              {"bereiche": [[a, e] for a, e in covered], "notiz": notiz,
+                                               "pruefsumme": self.pruefe(bytes(img))})
             return [rec, img_rec]
         if art is None:
             if len(data) == p.image_size:
@@ -119,9 +119,11 @@ class Geraet:
                 art = "eeprom"
             else:
                 raise WerkstattError(f"Art von {base} unklar ({len(data)} Byte) - --art angeben")
+        extra = {"notiz": notiz}
         if art == "flash":
             data = self._normalize_flash(data)
-        rec, new = self._store_original(data, base, art, path, {"notiz": notiz})
+            extra["pruefsumme"] = self.pruefe(data)
+        rec, new = self._store_original(data, base, art, path, extra)
         return [rec]
 
     def _normalize_flash(self, data):
@@ -187,21 +189,30 @@ class Geraet:
             return self.read_original(ref)
         return self.stand_image(self.stand(ref))
 
-    def stand_neu(self, name, basis, patches=(), uebernahmen=(), notiz="", ohne_pruefsumme=False,
-                  me7sum_bestaetigt=False):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
-            raise WerkstattError("Standname nur aus Buchstaben, Ziffern, _ . -")
-        if any(s["name"] == name for s in self.staende()):
-            raise WerkstattError(f"Stand {name!r} existiert schon")
-        img = bytearray(self.basis_image(basis))
+    def stand_neu(self, name, basis, patches=(), uebernahmen=(), notiz="", bootbereich=False, datei=None):
+        """Neuer Stand aus Basis + Aenderungen. Pruefsummen werden GEPRUEFT und vermerkt,
+        aber nie veraendert - korrigieren nur ueber stand_korrigieren() auf ausdruecklichen Wunsch.
+        datei: komplettes Flash-Image (.bin/.sgo) als Inhalt; bootbereich: Aenderungen im
+        Bootbereich erlauben (nur Profile mit Bootmode, nur mit Warnung beim Schreiben)."""
+        self._check_name(name)
+        if bootbereich and not self.profile.bootmode:
+            raise WerkstattError(f"{self.profile.key}: Bootbereich kann nicht geschrieben werden "
+                                 "(kein Bootmode; der Bootloader schuetzt sich beim OBD-Flashen selbst)")
+        basis_img = self.basis_image(basis)
+        img = bytearray(basis_img)
         base = self.profile.image_base
         aenderungen = []
+        if datei:
+            src = self._load_foreign(datei)
+            aenderungen.append({"art": "komplett", "quelle": os.path.basename(datei), "sha256_quelle": sha256(src),
+                                "geaenderte_bytes": sum(1 for x, y in zip(img, src) if x != y)})
+            img[:] = src
         for spec in patches:
             adr, vals = spec.split("=")
             adr = int(adr, 0)
             vals = bytes(int(v, 0) for v in vals.split(","))
             off = adr - base if adr >= base else adr
-            self._check_patch(off, len(vals))
+            self._check_range(off, len(vals))
             aenderungen.append({"art": "patch", "adresse": f"0x{base + off:06X}",
                                 "alt": img[off:off + len(vals)].hex(" "), "neu": vals.hex(" ")})
             img[off:off + len(vals)] = vals
@@ -213,13 +224,55 @@ class Geraet:
             src_path, a, e = m.group(1), int(m.group(2), 0), int(m.group(3), 0)
             src = self._load_foreign(src_path)
             oa, oe = (a - base if a >= base else a), (e - base if e >= base else e)
-            self._check_patch(oa, oe - oa + 1)
+            self._check_range(oa, oe - oa + 1)
             aenderungen.append({"art": "uebernahme", "quelle": src_path, "sha256_quelle": sha256(src),
                                 "von": f"0x{base + oa:06X}", "bis": f"0x{base + oe:06X}",
                                 "alt_sha": sha256(bytes(img[oa:oe + 1]))[:16],
                                 "neu_sha": sha256(src[oa:oe + 1])[:16]})
             img[oa:oe + 1] = src[oa:oe + 1]
-        cs_info = self._pruefsumme(img, ohne_pruefsumme, me7sum_bestaetigt, changed=bool(aenderungen))
+        boot_neu = self.bootbereich_abweichung(img)
+        if boot_neu and not bootbereich:
+            raise WerkstattError(f"Aenderung im Bootbereich ({boot_neu} Byte anders als im Original) - "
+                                 "nur mit --bootbereich erlaubt")
+        return self._stand_speichern(name, basis, bytes(img), aenderungen, notiz)
+
+    def stand_korrigieren(self, ref, name=None, notiz=""):
+        """Legt einen NEUEN Stand mit korrigierten Pruefsummen an. Nur auf ausdruecklichen Wunsch."""
+        s = self.stand(ref)
+        img = self.stand_image(s)
+        new, text = checksums.fix(self.profile.key, img)
+        if new == img:
+            raise WerkstattError("Pruefsummen stimmen bereits - nichts zu korrigieren")
+        diffs = [i for i in range(len(img)) if img[i] != new[i]]
+        name = name or f"{s['name']}_ks"
+        ch = [{"art": "pruefsumme_korrigiert", "text": text,
+               "adressen": [f"0x{self.profile.image_base + i:06X}" for i in diffs[:64]]}]
+        return self._stand_speichern(name, s["id"], new, ch, notiz or f"Pruefsummen von {s['id']} korrigiert")
+
+    def pruefe(self, img):
+        """Pruefsummen-Pruefung (nur lesen)."""
+        return checksums.check(self.profile.key, img)
+
+    def bootbereich_abweichung(self, img):
+        """Anzahl Bytes im Bootbereich, die vom ersten Flash-Original abweichen (0 = gleich)."""
+        org = [o for o in self.flash_originale() if o["art"] == "flash"]
+        if not org:
+            return 0  # nur SGO-Images: Bootbereich nicht enthalten, kein Vergleich moeglich
+        ref = self.read_original(org[0]["id"])
+        p = self.profile
+        a, e = p.protected[0] - p.image_base, p.protected[1] - p.image_base + 1
+        return sum(1 for x, y in zip(img[a:e], ref[a:e]) if x != y)
+
+    def _check_name(self, name):
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", name):
+            raise WerkstattError("Standname nur aus Buchstaben, Ziffern, _ . -")
+        if any(s["name"] == name for s in self.staende()):
+            raise WerkstattError(f"Stand {name!r} existiert schon")
+
+    def _stand_speichern(self, name, basis, img, aenderungen, notiz):
+        self._check_name(name)
+        cs_info = self.pruefe(img)
+        boot = self.bootbereich_abweichung(img)
         nr = len(self.staende()) + 1
         sid = f"s{nr}"
         ordner = f"{nr:03d}_{name}"
@@ -230,10 +283,12 @@ class Geraet:
         os.chmod(os.path.join(d, "image.bin"), stat.S_IRUSR | stat.S_IRGRP | stat.S_IROTH)
         rec = {"id": sid, "name": name, "ordner": ordner, "basis": basis, "erstellt": now(),
                "notiz": notiz, "aenderungen": aenderungen, "pruefsumme": cs_info,
+               "bootbereich_abweichend": boot,
                "sha256": sha256(bytes(img)), "sgo": None, "geflasht": []}
         with open(os.path.join(d, "stand.json"), "w") as f:
             json.dump(rec, f, indent=2, ensure_ascii=False)
-        self.verlauf(aktion="stand_neu", id=sid, name=name, basis=basis, sha256=rec["sha256"])
+        self.verlauf(aktion="stand_neu", id=sid, name=name, basis=basis, sha256=rec["sha256"],
+                     pruefsumme_ok=cs_info["ok"], bootbereich=boot)
         return rec
 
     def _load_foreign(self, path):
@@ -243,32 +298,9 @@ class Geraet:
             return bytes(sgomod.Sgo.parse(data).image(self.profile.image_base, self.profile.image_size))
         return self._normalize_flash(data)
 
-    def _check_patch(self, off, n):
-        p = self.profile
-        ps, pe = p.protected[0] - p.image_base, p.protected[1] - p.image_base
-        if off < 0 or off + n > p.image_size:
+    def _check_range(self, off, n):
+        if off < 0 or off + n > self.profile.image_size:
             raise WerkstattError(f"Aenderung bei Offset 0x{off:X} ausserhalb des Images")
-        if not (off + n - 1 < ps or off > pe):
-            raise WerkstattError("Aenderung im geschuetzten Bootbereich - nicht erlaubt")
-
-    def _pruefsumme(self, img, ohne, me7sum_ok, changed):
-        p = self.profile
-        if p.rom_checksum == "4mv":
-            if ohne:
-                return {"verfahren": "4mv", "status": "NICHT korrigiert (auf Wunsch)"}
-            old, new = checksums.mv4_fix(img)
-            return {"verfahren": "4mv", "status": "korrigiert" if old != new else "stimmte",
-                    "alt": f"{old[0]:04X}/{old[1]:04X}", "neu": f"{new[0]:04X}/{new[1]:04X}"}
-        if p.rom_checksum == "me7sum":
-            if not changed:
-                return {"verfahren": "me7sum", "status": "unveraendert"}
-            if me7sum_ok:
-                return {"verfahren": "me7sum", "status": "vom Anwender als korrigiert bestaetigt"}
-            if ohne:
-                return {"verfahren": "me7sum", "status": "NICHT korrigiert (auf Wunsch)"}
-            raise WerkstattError("ME7/MED7-Pruefsummen sind nicht eingebaut: Image mit ME7Sum korrigieren und als "
-                                 "Uebernahme/Import einlesen, dann --me7sum-ok angeben (oder --ohne-pruefsumme).")
-        return {"verfahren": "", "status": "-"}
 
     def stand_sgo(self, s, vorlage_id=None, experimentell_ok=False):
         img = self.stand_image(s)

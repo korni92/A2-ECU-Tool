@@ -789,6 +789,26 @@ def fill_from_shadow(image, have, ram):
     return filled, msg
 
 
+FLAG_PAGE = 30
+FLAG_BYTE = 0x1E8          # Flash-"programmiert"-Flag, Bit 0x80 (0 = sauber)
+
+
+def reset_flash_flag(image):
+    """Loescht das Flash-Flag (0x1E8 Bit 0x80) und zieht die Seiten-30-Pruefsumme
+    nach. Gibt (neue_bytes, geaendert) zurueck."""
+    d = bytearray(image)
+    if len(d) != EEPROM_SIZE:
+        raise ValueError(f"EEPROM muss {EEPROM_SIZE} Byte haben")
+    if not (d[FLAG_BYTE] & 0x80):
+        return bytes(d), False
+    d[FLAG_BYTE] &= ~0x80
+    pb = d[FLAG_PAGE * 16:FLAG_PAGE * 16 + 16]
+    c = page_checksum(pb, FLAG_PAGE, PAGE_DESCRIPTORS[FLAG_PAGE])
+    d[FLAG_PAGE * 16 + 14] = c & 0xFF
+    d[FLAG_PAGE * 16 + 15] = (c >> 8) & 0xFF
+    return bytes(d), True
+
+
 def read_eeprom(kwp, status=print, shadow=False):
     """Liest alle 32 Seiten. Verweigerte Seiten bleiben 0xFF."""
     kwp.start_session(SESSION_DEVELOPMENT)
@@ -963,11 +983,18 @@ def cmd_clear(kwp, assume_yes):
     print("  Geloescht.")
 
 
-def read_flash(kwp, address, size, status=print, progress=None):
-    """Flash ueber OBD lesen: Programmier-Session, Login, RequestUpload."""
+def read_flash(kwp, address, size, status=print, progress=None, method="upload"):
+    """Flash ueber OBD lesen. method:
+    'upload' = Programmier-Session, Login, RequestUpload (0x35) -> setzt das Flag.
+    'read23' = Programmier-Session, Login, dann ReadMemoryByAddress (0x23) OHNE 0x35.
+               Hypothese: die Session weitet die 0x23-Freigabe auf den Flash aus und
+               das Flag bleibt klar. Unbestaetigt; kann weiter NRC 0x12 liefern."""
     status("  oeffne Programmier-Session und logge ein ...")
     kwp.start_session(SESSION_PROGRAMMING)
     kwp.security_access()
+    if method == "read23":
+        status("  Login ok. Lese Flash ueber 0x23 (kein RequestUpload) ...")
+        return kwp.read_memory(address, size, progress=progress)
     status("  Login ok. RequestUpload ...")
     kwp.request_upload(address, size)
     data = kwp.transfer_upload(size, progress=progress)
@@ -975,8 +1002,10 @@ def read_flash(kwp, address, size, status=print, progress=None):
     return data
 
 
-def cmd_readflash(kwp, size, outfile):
-    print("\n== Flash ueber OBD lesen (RequestUpload 0x35) ==")
+def cmd_readflash(kwp, size, outfile, method="upload"):
+    label = "ReadMemoryByAddress 0x23, kein 0x35 [Hypothese]" if method == "read23" \
+        else "RequestUpload 0x35"
+    print(f"\n== Flash ueber OBD lesen ({label}) ==")
     before = kwp.flash_status()
     print(f"  Programmier-Flag vorher: {_flag_text(before)}")
     pc_byte, pc_list = kwp.prog_preconditions()
@@ -999,9 +1028,12 @@ def cmd_readflash(kwp, size, outfile):
         print(f"\r    0x{done:06X}/0x{total:06X} ({100 * done // total:3d} %), "
               f"noch ca. {rest / 60:4.1f} min", end="", flush=True)
     try:
-        data = read_flash(kwp, FLASH_ADDR, size, progress=prog)
+        data = read_flash(kwp, FLASH_ADDR, size, progress=prog, method=method)
     except NegativeResponse as e:
         print(f"\n  Abgelehnt: NRC 0x{e.nrc:02X} ({NRC_TEXT.get(e.nrc, '?')}).")
+        if method == "read23" and e.nrc in (0x11, 0x12, 0x31):
+            print("  0x23 gibt den Flash auch in der Programmier-Session nicht her.\n"
+                  "  Die Hypothese trifft fuer dieses Steuergeraet nicht zu; nimm 0x35 oder Bootmode.")
         if e.nrc == 0x22:
             print("  Bedingung nicht erfuellt: laeuft der Motor? Am Tisch Pin 121 auf +12 V noetig?")
         try:
@@ -1026,9 +1058,10 @@ def cmd_readflash(kwp, size, outfile):
     after = kwp.flash_status()
     print(f"  Programmier-Flag nachher: {_flag_text(after)}")
     if after:
-        print("  Hinweis: Das Flag ist gesetzt (fuehrt zu P0602). Zuruecksetzen am\n"
-              "  sichersten im Bootmode (EEPROM-Bit bei 0x1E8). Das Lesen selbst war\n"
-              "  nicht-destruktiv; Flash und EEPROM sind unveraendert.")
+        print("  Hinweis: Der Flash-Konsistenz-Flag ist jetzt gesetzt und das Steuergeraet\n"
+              "  hat seinen Programmierzaehler im EEPROM erhoeht (0x1E8/0x1E9). Der Flash-\n"
+              "  INHALT bleibt unveraendert. Ein P0602 entsteht dadurch nicht, solange der\n"
+              "  Flash konsistent ist. Fuer ein unberuehrtes EEPROM im Bootmode zuruecksetzen.")
 
 
 def _flag_text(v):
@@ -1043,6 +1076,9 @@ def cmd_readmem(kwp, address, size, outfile=None):
     except NegativeResponse as e:
         print(f"  Abgelehnt: NRC 0x{e.nrc:02X} ({NRC_TEXT.get(e.nrc, '?')}). "
               "Dieser Bereich wird ueber 0x23 nicht herausgegeben.")
+        if address >= FLASH_ADDR:
+            print("  Hinweis: Das war die Development-Session. Den Flash ueber 0x23 in der\n"
+                  "  Programmier-Session testest du mit 'readflash --via23' (Menue o, Methode 2).")
         return
     finally:
         try:
@@ -1085,6 +1121,9 @@ def parse_args(argv):
                     help="Slow-Init-Adresse (Standard: 0x11, dann 0x01)")
     ap.add_argument("--w4", type=float, default=None,
                     help="W4 in ms fest vorgeben (Standard: 35, dann 29 und 44)")
+    ap.add_argument("--via23", action="store_true",
+                    help="readflash: Flash in der Programmier-Session ueber 0x23 lesen "
+                         "(ohne 0x35, Hypothese, flag-frei) statt RequestUpload")
     ap.add_argument("--shadow", action="store_true",
                     help="eeprom: zurueckgehaltene Seiten aus dem RAM-Schatten ergaenzen")
     ap.add_argument("-o", "--out", default=None,
@@ -1095,7 +1134,13 @@ def parse_args(argv):
                     help="alle Bytes mit Zeitstempel auf stderr ausgeben")
     ap.add_argument("commands", nargs="*",
                     help="info, dtc, clear, eeprom, raw <hex...> (Standard: info dtc)")
+    # Store-true-Flags vorab herausziehen, damit ihre Position zwischen den
+    # Befehls-Token egal ist (argparse mischt sie sonst nicht mit nargs="*").
+    pre = {f: (f in argv) for f in ("--via23", "--shadow")}
+    argv = [a for a in argv if a not in pre]
     args = ap.parse_args(argv)
+    args.via23 = args.via23 or pre["--via23"]
+    args.shadow = args.shadow or pre["--shadow"]
 
     cmds, raw, i = [], [], 0
     args.readmem = None
@@ -1182,7 +1227,8 @@ def main(argv=None):
                 cmd_readmem(kwp, *args.readmem)
             elif cmd == "readflash":
                 sz, fn = args.readflash
-                cmd_readflash(kwp, sz, fn or f"flash_{time.strftime('%Y%m%d_%H%M%S')}.bin")
+                cmd_readflash(kwp, sz, fn or f"flash_{time.strftime('%Y%m%d_%H%M%S')}.bin",
+                              method="read23" if args.via23 else "upload")
             elif cmd == "raw":
                 cmd_raw(kwp, args.raw)
         return 0
