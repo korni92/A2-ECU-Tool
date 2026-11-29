@@ -374,6 +374,51 @@ class TestEchteDateien(unittest.TestCase):
             self.assertTrue(checksums.check("med7", si)["ok"])
             self.assertIn("2 Block/Bloecke geschrieben, 13 waren schon gleich", out)
 
+    def test_abschluss_erzwingen(self):
+        """Lesen mit Abschluss und BIN 'nur Aenderungen' ohne Abweichung: Bit 7 weg, 0x1EA +1;
+        nur Datensektor geaendert (SW-Version): genau ein Block wird geschrieben."""
+        import io
+        import contextlib
+        import re
+        import a2tool
+        path, img = self._med7_dump()
+        vorlage = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))
+                   if f.lower().endswith(".sgo") and profiles.guess_from_sgo(sgo.Sgo.load(os.path.join(DATEN, f))) != "4mv"]
+        if not vorlage:
+            self.skipTest("keine Bosch-SGO als Vorlage")
+        with tempfile.TemporaryDirectory() as root:
+            a2tool.ROOT = root
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            g.importieren(path, "flash")
+            g.importieren(vorlage[0])
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                a2tool.main(["obd", "lesen", "t", "--trocken"])
+                a2tool.main(["obd", "lesen", "t", "--trocken", "--abschluss-erzwingen"])
+                a2tool.main(["obd", "flashen", "t", "--bin", path, "--trocken", "--abschluss-erzwingen"])
+            out = buf.getvalue()
+            ee = re.findall(r"Simuliertes EEPROM danach: 0x1E8=(..), 0x1E9=(..), 0x1EA=(..)", out)
+            self.assertEqual(ee, [("80", "07", "01"), ("00", "07", "02"), ("00", "07", "02")])
+            self.assertIn("Trockenlauf Lesen: Daten = Simulation: True", out)
+            self.assertIn("0 Block/Bloecke geschrieben, 15 waren schon gleich", out)
+            o = 0x10B7C
+            if img[o:o + 4] == b"4628":
+                mod = bytearray(img)
+                mod[o:o + 4] = b"4699"
+                mod, _ = checksums.fix("med7", bytes(mod))
+                diff = [i for i in range(len(img)) if img[i] != mod[i]]
+                self.assertTrue(all(0x10000 <= i < 0x20000 for i in diff))
+                mp = os.path.join(root, "sw.bin")
+                with open(mp, "wb") as f:
+                    f.write(mod)
+                buf = io.StringIO()
+                with contextlib.redirect_stdout(buf):
+                    a2tool.main(["obd", "flashen", "t", "--bin", mp, "--trocken"])
+                out = buf.getvalue()
+                self.assertIn("1 Block/Bloecke geschrieben, 14 waren schon gleich", out)
+                self.assertIn("0x810000", out)
+                self.assertIn("Trockenlauf: Speicher = Stand: True", out)
+
     def test_bin_chiperase_und_zaehler(self):
         import io
         import contextlib

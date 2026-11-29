@@ -289,6 +289,40 @@ class VagFlasher:
         self.log("info", what="abschluss", extra=extra, c5_ok=self.c5_ok)
         return extra
 
+    def abschluss_erzwingen(self, start, daten):
+        """Abschluss ohne Programmierung (Option, MED7): loescht EEPROM 0x1E8 Bit 7 nach Login ohne
+        Schreiben (z.B. Lesen ueber OBD, BIN 'nur Aenderungen' ohne Abweichung). Zaehlt 0x1EA +1, obwohl
+        nichts programmiert wurde. Ablauf: absichtlich falsche Pruefung ueber 2 Byte (Zaehler [1BB5] = 0),
+        richtige Pruefung ueber 'daten' (bekannter Inhalt bei 'start'), dann 33 C5 bis zur dritten
+        erfolgreichen Abfrage. Der Bootloader prueft dabei ROMSYS; ist sie falsch, bleibt Bit 7 stehen."""
+        import zlib
+        if not getattr(self.p, "abschluss_c5", 0):
+            raise FlashAbort(f"{self.p.key}: kein Abschluss-Schritt bekannt")
+        if self.upload_done:
+            raise FlashAbort("Abschluss nach offenem Upload nicht moeglich (37 fehlt)")
+        self._next()
+        end = start + len(daten) - 1
+        cs = zlib.crc32(bytes(daten)) & 0xFFFF
+        falsch = (zlib.crc32(bytes(daten[:2])) & 0xFFFF) ^ 0xA5A5
+        self.status("Abschluss erzwingen (ohne Programmierung): Zaehler auf 0 ...")
+        if self.vergleichen(start, start + 1, falsch, zweck="zaehler-reset (absichtlich falsch)"):
+            raise FlashAbort("Zaehler-Reset: Pruefung unerwartet gleich")
+        self.status(f"  Referenzpruefung 0x{start:06X}-0x{end:06X}, Summe {cs:04X} ...")
+        if not self.vergleichen(start, end, cs, zweck="abschluss-referenz"):
+            raise FlashAbort(f"Referenzbereich 0x{start:06X}-0x{end:06X} passt nicht zum Inhalt im Steuergeraet")
+        self.status("  Abschluss (Ergebnisabfragen 33 C5) ...")
+        ziel = self.writes
+        self.abschluss_nach = -1
+        n = 0
+        while self.abschluss_nach != ziel:
+            r = self.poll([0x33, 0xC5], "abschluss", [0x73, 0xC5], first_delay=0)
+            if len(r) > 2 and r[2] != 0x00:
+                raise FlashAbort(f"Abschluss: {r.hex(' ')}")
+            self._c5_ergebnis(True)
+            n += 1
+        self.log("info", what="abschluss", text="erzwungen", extra=n, start=f"0x{start:06X}")
+        return n
+
     def erase_chip(self, fingerprint=b"A2ECU\x01"):
         """Chip-Erase (31 C4 00E001-00E002): loescht den GANZEN Flash inkl. Bootloader und Ident-Sicherung.
         Der Bootloader laeuft aus dem RAM weiter; danach muss alles neu geschrieben werden."""
@@ -362,9 +396,11 @@ class VagFlasher:
         if self.plan is not None:
             self.plan.finish(True, "Flashen abgeschlossen")
 
-    def flash_sektoren(self, sgo, nur_aenderungen=True, fingerprint=b"A2ECU\x01", chip_erase=False):
+    def flash_sektoren(self, sgo, nur_aenderungen=True, fingerprint=b"A2ECU\x01", chip_erase=False,
+                       erzwingen=False):
         """Je Block (Sektor): bei nur_aenderungen erst vergleichen (31 C5), gleiche ueberspringen,
         sonst loeschen, uebertragen, pruefen. chip_erase: einmal alles loeschen, dann nur schreiben.
+        erzwingen: auch ohne Schreiben abschliessen (Bit 7 weg, 0x1EA +1).
         Ein Plan-Schritt je Block. Gibt (geschrieben, uebersprungen) zurueck."""
         for b in sgo.blocks:
             self.check_range(b.erase[0], b.erase[1])
@@ -391,6 +427,10 @@ class VagFlasher:
             geschrieben.append(b.start)
         if geschrieben:
             self.finish()
+        elif erzwingen and self.abschluss and getattr(self.p, "abschluss_c5", 0):
+            b = sgo.blocks[-1]
+            o = b.check[0] - b.start
+            self.abschluss_erzwingen(b.check[0], sgo.plain(b)[o:o + 0x100])
         else:
             self.status("Nichts geschrieben - kein Abschluss (EEPROM 0x1E8 Bit 7 vom Login bleibt bis zur "
                         "naechsten Programmierung)")
@@ -403,13 +443,18 @@ class VagFlasher:
             self.plan.finish(True, f"{len(geschrieben)} geschrieben, {len(gleich)} unveraendert")
         return geschrieben, gleich
 
-    def read_flash(self, sa2_script, addr, size, progress=None):
+    def read_flash(self, sa2_script, addr, size, progress=None, erzwingen=False, ref=None):
+        """erzwingen: danach Abschluss ohne Programmierung (MED7: Bit 7 vom Login wieder weg).
+        ref = (start, laenge) des Referenzbereichs im gelesenen Abbild."""
         self._next()
         self.programming_session()
         self._next()
         self.login(sa2_script)
         self._next()
         data = self.upload(addr, size, None if self.plan else progress)
+        if erzwingen:
+            rs, rn = ref or (addr + size - 0x100, 0x100)
+            self.abschluss_erzwingen(rs, data[rs - addr:rs - addr + rn])
         self._next()
         self.end()
         if self.plan is not None:
