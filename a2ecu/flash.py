@@ -59,8 +59,9 @@ class Logger:
 
 
 class VagFlasher:
-    def __init__(self, kwp, profile, log=None, status=print, poll_timeout=120.0):
+    def __init__(self, kwp, profile, log=None, status=print, poll_timeout=300.0):
         self.kwp, self.p = kwp, profile
+        self.first_delay = 0.0 if getattr(kwp, "simulated", False) else 1.0
         self.log = log or Logger()
         self.status = status
         self.poll_timeout = poll_timeout
@@ -78,15 +79,25 @@ class VagFlasher:
         self.log("rx", what=what, data=resp[:24].hex(" ") + (" ..." if len(resp) > 24 else ""), n=len(resp))
         return resp
 
-    def poll(self, data, what, expect):
-        """Ergebnis abfragen, solange das Steuergeraet 'busy' (0x21) meldet."""
+    def poll(self, data, what, expect, first_delay=None):
+        """Ergebnis abfragen, solange das Steuergeraet 'busy' meldet (Profil: busy_nrcs).
+
+        MED7: 7F 33 23 = laeuft noch. 7F 33 10 heisst 'nicht gestartet' ODER 'fehlgeschlagen' -
+        der Bootloader loescht das Fehlerbit beim Melden, eine Wiederholung saehe danach wie
+        Erfolg aus. Deshalb wird 0x10 nie wiederholt, und die erste Abfrage kommt erst nach
+        first_delay Sekunden (dann laeuft der Auftrag sicher)."""
+        busy = tuple(getattr(self.p, "busy_nrcs", (0x21,)))
+        first_delay = self.first_delay if first_delay is None else first_delay
+        if first_delay:
+            time.sleep(first_delay)
         t0 = time.monotonic()
         while True:
             try:
                 resp = self.req(data, timeout=5.0, what=what)
             except Exception as e:
-                if _nrc_of(e) == 0x21 and time.monotonic() - t0 < self.poll_timeout:
-                    time.sleep(0.2)
+                if _nrc_of(e) in busy and time.monotonic() - t0 < self.poll_timeout:
+                    if not getattr(self.kwp, "simulated", False):
+                        time.sleep(0.5)
                     continue
                 raise
             if resp[:len(expect)] != bytes(expect):

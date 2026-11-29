@@ -327,8 +327,12 @@ def cmd_obd(a):
         return
 
     if not p.obd_write and not a.trocken:
-        raise WerkstattError(f"{p.key}: Schreiben ueber OBD nicht vorgesehen ({p.obd_flash}). "
-                             f"Bootmode: a2tool boot schreiben {g.name} STAND --port ...")
+        if not (p.obd_write_experimental and a.experimentell):
+            raise WerkstattError(f"{p.key}: Schreiben ueber OBD nicht freigegeben ({p.obd_flash}). "
+                                 + ("Versuch nur mit --experimentell. " if p.obd_write_experimental else "")
+                                 + f"Bootmode: a2tool boot schreiben {g.name} STAND --port ...")
+        warn(f"{p.key}: OBD-Flashen EXPERIMENTELL - Ablauf aus dem Bootloader-Code abgeleitet, noch nie am "
+             "Steuergeraet gelaufen. Fallnetz: Bootmode (a2tool boot schreiben).")
 
     if a.aktion == "zurueck":
         s = g.rueckweg_stand()
