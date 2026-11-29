@@ -2,10 +2,11 @@ name: Release
 
 # Builds single-file executables for Windows and Linux.
 #  - push a tag like v0.1.0  -> builds, tests and publishes a GitHub release with both files
-#  - "Run workflow" button   -> builds and tests only (files as workflow artifacts)
+#  - pull request / "Run workflow" button -> builds and tests only (files as workflow artifacts)
 on:
   push:
     tags: ["v*"]
+  pull_request:
   workflow_dispatch:
 
 permissions:
