@@ -558,3 +558,17 @@ class TestSprache(unittest.TestCase):
         self.assertEqual(doppelt, set())
         for d, e in EINTRAEGE:
             self.assertEqual(d.count("{}"), e.count("{}"), d)
+
+
+class TestAusgabeZeilen(unittest.TestCase):
+    def test_windows_zeilenenden(self):
+        import importlib.util
+        if importlib.util.find_spec("tkinter") is None:
+            self.skipTest("kein tkinter")
+        from a2gui import zeilen_zerlegen
+        r = zeilen_zerlegen(b"  OK     eins\r\nzwei\n\r  Gesamt 10 %\r  Gesamt 20 %\r\ndrei\r")
+        self.assertEqual(r, [("line", b"  OK     eins"), ("line", b"zwei"), ("cr", b""), ("cr", b"  Gesamt 10 %"),
+                             ("line", b"  Gesamt 20 %"), ("rest", b"drei\r")])     # \r am Ende: wartet
+        r = zeilen_zerlegen(b"\r" + b"\nvier", ende=True)       # \r\n ueber zwei Lesevorgaenge
+        self.assertEqual(r, [("line", b""), ("line", b"vier"), ("rest", b"")])
+        self.assertEqual(zeilen_zerlegen(b"ende\r", ende=True), [("cr", b"ende"), ("rest", b"")])
