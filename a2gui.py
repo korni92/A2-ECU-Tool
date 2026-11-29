@@ -330,8 +330,8 @@ class BinObdDialog(Dialog):
         self.g = geraet
         p = geraet.profile
         b = self.body
-        ttk.Label(b, text="Komplette BIN ueber OBD flashen. Der Bootbereich wird nie geschrieben. Inhalt und "
-                          "Pruefsummen verantwortest du selbst.", foreground="#b36b00", wraplength=560,
+        ttk.Label(b, text="Komplette BIN ueber OBD flashen. Der Bootbereich bleibt unberuehrt (ausser Experte+). "
+                          "Inhalt und Pruefsummen verantwortest du selbst.", foreground="#b36b00", wraplength=560,
                   justify="left").grid(row=0, column=0, columnspan=3, sticky="w")
         ttk.Label(b, text="BIN-Datei:").grid(row=1, column=0, sticky="w", pady=(8, 0))
         self.datei = tk.StringVar()
@@ -345,17 +345,33 @@ class BinObdDialog(Dialog):
                              padding=6)
         idf.grid(row=2, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.ident = tk.StringVar(value="geraet")
-        ttk.Radiobutton(idf, text="aus dem Steuergeraet lesen (im selben Login, empfohlen)", value="geraet",
-                        variable=self.ident).pack(anchor="w")
-        has_org = any(o["art"] == "flash" for o in geraet.flash_originale())
-        r = ttk.Radiobutton(idf, text="aus dem Original-Dump dieses Steuergeraets", value="original",
-                            variable=self.ident)
-        r.pack(anchor="w")
-        if not has_org:
-            r.state(["disabled"])
-        ttk.Label(idf, text="Ident aus der BIN uebernehmen geht ueber OBD nicht (der Bootloader stellt ihn aus seiner "
-                            "Sicherung wieder her) - dafuer: Bootmode, BIN-Datei.", foreground="gray",
-                  wraplength=540, justify="left").pack(anchor="w")
+        self.r_geraet = ttk.Radiobutton(idf, text="behalten: aus dem Steuergeraet lesen (im selben Login, empfohlen)",
+                                        value="geraet", variable=self.ident)
+        self.r_geraet.pack(anchor="w")
+        self.has_org = any(o["art"] == "flash" for o in geraet.flash_originale())
+        self.r_org = ttk.Radiobutton(idf, text="behalten: aus dem Original-Dump dieses Steuergeraets", value="original",
+                                     variable=self.ident)
+        self.r_org.pack(anchor="w")
+        if not self.has_org:
+            self.r_org.state(["disabled"])
+        sf = ttk.LabelFrame(b, text="Schreiben", padding=6)
+        sf.grid(row=5, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        self.schreiben = tk.StringVar(value="aenderungen")
+        self.r_aend = ttk.Radiobutton(sf, text="nur Aenderungen (je 64-KB-Sektor vergleichen, gleiche ueberspringen)",
+                                      value="aenderungen", variable=self.schreiben)
+        self.r_alles = ttk.Radiobutton(sf, text="alles schreiben (Force full write)", value="alles",
+                                       variable=self.schreiben)
+        self.r_aend.pack(anchor="w")
+        self.r_alles.pack(anchor="w")
+        xf = ttk.LabelFrame(b, text="Experte+", padding=6)
+        xf.grid(row=6, column=0, columnspan=3, sticky="we", pady=(8, 0))
+        self.chip = tk.BooleanVar(value=False)
+        ttk.Checkbutton(xf, text="Ident ueberschreiben: Chip-Erase und alles inkl. Bootloader aus der BIN schreiben",
+                        variable=self.chip, command=self._chip).pack(anchor="w")
+        ttk.Label(xf, text="Loescht den GANZEN Flash, auch Bootloader und Ident-Sicherung. Bricht die Verbindung danach "
+                           "ab, laesst sich das Steuergeraet NUR NOCH IM BOOTMODE flashen. Nur verwenden, wenn du das "
+                           "Steuergeraet im Bootmode flashen kannst.", foreground="red", wraplength=540,
+                  justify="left").pack(anchor="w")
         pf = ttk.LabelFrame(b, text="Wenn Multipoint- oder ROMSYS-Pruefsumme nicht stimmt", padding=6)
         pf.grid(row=3, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.pol = tk.StringVar(value="abbrechen")
@@ -364,13 +380,19 @@ class BinObdDialog(Dialog):
                      ("ohne", "ohne Korrektur flashen")):
             ttk.Radiobutton(pf, text=t, value=v, variable=self.pol).pack(anchor="w")
         self.msg = ttk.Label(b, text="", foreground="red")
-        self.msg.grid(row=4, column=0, columnspan=3, sticky="w", pady=(6, 0))
+        self.msg.grid(row=7, column=0, columnspan=3, sticky="w", pady=(6, 0))
         b.columnconfigure(1, weight=1)
         f = ttk.Frame(self, padding=(10, 0, 10, 10))
         f.pack(fill="x")
         ttk.Button(f, text="Flashen ...", command=lambda: self.done(False)).pack(side="right")
         ttk.Button(f, text="Trockenlauf", command=lambda: self.done(True)).pack(side="right", padx=6)
         ttk.Button(f, text="Abbrechen", command=self.destroy).pack(side="right")
+
+    def _chip(self):
+        st = ["disabled"] if self.chip.get() else ["!disabled"]
+        for w in (self.r_geraet, self.r_aend, self.r_alles):
+            w.state(st)
+        self.r_org.state(st if self.has_org else ["disabled"])
 
     def done(self, trocken):
         d = self.datei.get().strip()
@@ -382,7 +404,7 @@ class BinObdDialog(Dialog):
         except (WerkstattError, ValueError) as e:
             self.msg.config(text=str(e))
             return
-        self.result = (d, self.ident.get(), self.pol.get(), trocken)
+        self.result = (d, self.ident.get(), self.pol.get(), trocken, self.schreiben.get(), self.chip.get())
         self.destroy()
 
 
@@ -982,19 +1004,28 @@ class App(tk.Tk):
         r = BinObdDialog(self, self.g).run()
         if not r:
             return
-        path, ident, pol, trocken = r
+        path, ident, pol, trocken, schreiben, chip = r
         args = ["obd", "flashen", self.g.name, "--bin", path, "--ident", ident, "--pruefsumme", pol,
-                "--modus", self.modus.get()]
+                "--modus", self.modus.get(), "--schreiben", schreiben] + (["--chiperase"] if chip else [])
         if trocken:
             self.run(args + ["--trocken"])
             return
         if not self.port.get() or not self.env_ok("pyserial"):
             messagebox.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
             return
-        text = (f"Komplette BIN {os.path.basename(path)} ueber OBD auf {self.g.name}.\n"
-                f"Ident: {ident}, Pruefsumme: {pol}.\nZuendung an, Motor aus, Ladegeraet an der Batterie.")
-        if ConfirmWordDialog(self, "Experte: BIN ueber OBD", text, "EXPERTE").run():
-            self.run(args + self.conn_args(), stdin_text="EXPERTE\n")
+        if chip:
+            text = (f"CHIP-ERASE: der GESAMTE Flash von {self.g.name} wird geloescht, auch Bootloader und "
+                    f"Ident-Sicherung, und komplett aus {os.path.basename(path)} neu geschrieben.\n\n"
+                    "Bricht die Verbindung danach ab, laesst sich das Steuergeraet NUR NOCH IM BOOTMODE flashen.\n"
+                    "Zuendung an, Motor aus, Ladegeraet an der Batterie.")
+            wort = "CHIPERASE"
+        else:
+            text = (f"Komplette BIN {os.path.basename(path)} ueber OBD auf {self.g.name}.\n"
+                    f"Ident: {ident}, Schreiben: {schreiben}, Pruefsumme: {pol}.\n"
+                    "Zuendung an, Motor aus, Ladegeraet an der Batterie.")
+            wort = "EXPERTE"
+        if ConfirmWordDialog(self, "Experte: BIN ueber OBD", text, wort).run():
+            self.run(args + self.conn_args(), stdin_text=wort + "\n")
 
     def diag(self, aktion):
         self.run(["diag", aktion, self.g.name] + self.conn_args())

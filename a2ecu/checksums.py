@@ -218,8 +218,10 @@ def check(profile_key, img):
     return {"verfahren": "", "ok": None, "text": "kein Verfahren fuer dieses Profil", "fehler": []}
 
 
-def fix(profile_key, img):
-    """Korrigiert und gibt (neues_image, text) zurueck. Nur auf ausdruecklichen Wunsch aufrufen."""
+def fix(profile_key, img, boot=False):
+    """Korrigiert und gibt (neues_image, text) zurueck. Nur auf ausdruecklichen Wunsch aufrufen.
+    boot=True (MED7, nur wenn der Bootbereich mitgeschrieben wird: Bootmode, Chip-Erase): die
+    ROMSYS-Sollwerte im Bootbereich werden angepasst statt eines Ausgleichsworts im Programm."""
     if profile_key == "4mv":
         out = bytearray(img)
         old, new = mv4_fix(out)
@@ -230,7 +232,15 @@ def fix(profile_key, img):
             raise ValueError("me7checksum.py fehlt")
         texte = []
         out = bytes(img)
-        if profile_key == "med7":
+        if profile_key == "med7" and boot:
+            r = romsys(out)
+            if r is not None and not (r["kopf_ok"] and r["seiten_ok"]):
+                b = bytearray(out)
+                struct.pack_into("<II", b, r["csp"] - ROMSYS_BASE, r["kopf_ist"], r["seiten_ist"])
+                out = bytes(b)
+                texte.append(f"ROMSYS-Sollwerte im Bootbereich gesetzt (0x{r['csp']:06X}: Kopf {r['kopf_ist']:08X}, "
+                             f"Seiten {r['seiten_ist']:08X})")
+        elif profile_key == "med7":
             r = romsys(out)
             if r is not None and not r["kopf_ok"]:
                 raise ValueError("ROMSYS-Kopfsumme falsch: Bootbereich veraendert - nur im Bootmode und von Hand "

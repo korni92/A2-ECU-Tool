@@ -106,6 +106,18 @@ a2tool obd flashen bad_test --bin tune.bin --port /dev/ttyUSB0 [--pruefsumme kor
   und korrigiert danach Multipoint; `--pruefsumme ohne` flasht unverändert.
 - Jede BIN wird als Stand abgelegt (Image mit eingesetztem Ident, SGO, Korrekturen), bevor gelöscht wird.
 
+**Schreiben** (wie „Just changes“ / „Force full write“ bei MPPS): `--schreiben aenderungen` (Standard)
+vergleicht jeden 64-KB-Sektor vorher per 31 C5 mit der BIN und schreibt nur abweichende – eine
+Kennfeldänderung dauert so 1–2 Minuten. `--schreiben alles` löscht und schreibt alles. Damit der Bootloader
+nicht mitten im Ablauf „abschließt“ (dritte erfolgreiche Prüfung in Folge, zählt EEPROM 0x1EA hoch), setzt
+a2tool seinen Zähler bei Bedarf mit einer absichtlich falschen Prüfung über 2 Byte zurück. Abgeschlossen
+wird genau einmal am Ende; ist nichts geschrieben worden, gar nicht.
+
+**Experte+: Ident überschreiben** (`--chiperase`): Chip-Erase (31 C4 00E001–00E002) löscht den GANZEN Flash
+inklusive Bootloader und Ident-Sicherung; danach wird die BIN komplett geschrieben, mit ihrem Ident (die
+Sicherung bei 0x80FC00 wird dabei an den Ident angeglichen). Bricht die Verbindung danach ab, ist das
+Steuergerät nur noch im Bootmode zu retten. Bestätigungswort `CHIPERASE`.
+
 ### Diagnose
 
 ```
