@@ -427,7 +427,7 @@ class App(tk.Tk):
         self.b_flash = ttk.Button(obd, text="Stand flashen ...", command=self.obd_flash)
         self.b_back = ttk.Button(obd, text="Original zurueck ...", command=self.obd_back)
         self.b_sgofile = ttk.Button(obd, text="SGO-Datei ...", command=self.obd_flash_file)
-        self.pruefen = tk.BooleanVar(value=True)
+        self.pruefen = tk.BooleanVar(value=False)   # Kontroll-Lesen: weiterer Login, setzt Flag/Zaehler
         self.c_pruef = ttk.Checkbutton(obd, text="danach zuruecklesen", variable=self.pruefen)
         for b in (self.b_read, self.b_dry, self.b_flash, self.b_sgofile, self.b_back, self.c_pruef):
             b.pack(side="left", padx=2)

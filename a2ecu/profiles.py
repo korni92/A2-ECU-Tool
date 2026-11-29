@@ -89,6 +89,12 @@ PROFILES = {
             "Loeschen 0x810000-0x81FFFF ~1 s und 0x820000-0x8FFFFF ~8 s (dazwischen 7F 33 23), "
             "34 -> 74 FB, 6702 x 36 mit 128 Byte je ~0,22 s, 37 -> 77, 31 C5 -> 73 C5 00 "
             "(Block 2 nach ~15 s). Download gesamt ~25 min; Rueckleseprobe 35 -> 75 FB, 250 Byte je Block, ~24 min.",
+            "EEPROM 0x1E0-0x1EF (Kopie 0x1F0, Seitensumme 0x1EE): 0x1E2 = 6-Byte-Kennung aus 31 C4; "
+            "0x1E8 Flags (Bit 7 = Login im Bootloader, Bit 0/2 = Loeschen/Programmieren unvollstaendig, "
+            "Bit 1 = Pruefsumme falsch); 0x1E9 = Zaehler der Logins im Bootloader (jedes Lesen UND "
+            "Flashen, bleibt bei FF stehen); 0x1EA = Zaehler abgeschlossener Programmierungen. "
+            "Bit 7 und 0x1EA aendert nur der Abschluss-Schritt (33 C5, wenn [1BB5]==2: ROMSYS-Pruefung, "
+            "0x1E8 = 0, 0x1EA +1) - der wird mit 2 Bloecken nicht erreicht.",
             "  Nach dem Neustart prueft der Bootloader die ROMSYS-Seitensumme (Kopf 0x808000) und "
             "startet erst dann die Anwendung.",
         ]),

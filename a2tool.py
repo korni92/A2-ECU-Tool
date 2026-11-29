@@ -404,6 +404,8 @@ def cmd_obd(a):
             result = "ok"
             ok("Flashen abgeschlossen, Pruefroutine bestanden")
             if a.pruefen:
+                if p.key in ("med7", "me7"):
+                    warn("Rueckleseprobe = weiterer Login im Bootloader: EEPROM 0x1E9 +1, 0x1E8 Bit 7 gesetzt")
                 say("  Rueckleseprobe ...")
                 f2 = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
                 data = f2.read_flash(x.sa2, p.image_base, p.image_size, progress_printer("Lesen"))
@@ -732,7 +734,9 @@ def build_parser():
     conn(p)
     p.add_argument("--groesse")
     p.add_argument("--trocken", action="store_true", help="gegen simuliertes Steuergeraet, ohne Hardware")
-    p.add_argument("--pruefen", action="store_true", help="nach dem Flashen zuruecklesen und vergleichen")
+    p.add_argument("--pruefen", action="store_true",
+                   help="nach dem Flashen zuruecklesen und vergleichen (optional; MED7: weiterer Login, "
+                        "zaehlt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7)")
     p.add_argument("--experimentell", action="store_true")
     p.add_argument("--via23", action="store_true", help="MED7 lesen: 0x23 statt RequestUpload (Hypothese)")
     p.add_argument("--sgo", help="flashen: fertige SGO-Datei direkt (wird als Stand abgelegt)")

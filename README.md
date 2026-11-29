@@ -131,6 +131,10 @@ Eine fertige SGO-Datei geht auch direkt: `a2tool obd flashen bad_test --sgo date
 (GUI: „SGO-Datei …“). Sie wird unverändert abgelegt, als Stand über das Flash-Original gelegt und vor dem
 Schreiben wie jeder Stand geprüft (Rückweg, Blockprüfsummen, interne Prüfsumme).
 
+Die Rückleseprobe (`--pruefen`, GUI-Haken „danach zurücklesen“) ist optional und standardmäßig aus:
+jeder Login im MED7-Bootloader – Lesen wie Flashen – zählt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7.
+Sinnvoll ist sie vor allem, wenn eine SGO aus einem anderen Softwarestand gebaut wurde.
+
 Der Bootloader schreibt beim Löschen eine 6-Byte-Kennung (a2tool: `A2ECU\x01`) ins EEPROM und führt
 Flash-Flag/Zähler. Vorher EEPROM sichern, wenn es unberührt bleiben soll.
 
