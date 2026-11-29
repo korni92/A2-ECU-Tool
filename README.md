@@ -131,6 +131,11 @@ Eine fertige SGO-Datei geht auch direkt: `a2tool obd flashen bad_test --sgo date
 (GUI: „SGO-Datei …“). Sie wird unverändert abgelegt, als Stand über das Flash-Original gelegt und vor dem
 Schreiben wie jeder Stand geprüft (Rückweg, Blockprüfsummen, interne Prüfsumme).
 
+Modus (`--modus`, GUI-Auswahl neben „danach zurücklesen“): **sicher** = erprobte Werte (128 Byte je
+TransferData, 55 ms Pause nach jeder Antwort, ~25 min). **schnell** = 250 Byte (der Bootloader meldet 74 FB)
+und 10 ms Pause, geschätzt ~15–17 min – noch nicht am Gerät erprobt. Die Baudrate bleibt in beiden Fällen
+10400: der MED7-Bootloader kennt nur 10,4 kBaud (S0BG-Tabelle 0x376E, je Taktvariante).
+
 Die Rückleseprobe (`--pruefen`, GUI-Haken „danach zurücklesen“) ist optional und standardmäßig aus:
 jeder Login im MED7-Bootloader – Lesen wie Flashen – zählt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7.
 Sinnvoll ist sie vor allem, wenn eine SGO aus einem anderen Softwarestand gebaut wurde.

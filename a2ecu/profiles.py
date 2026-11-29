@@ -29,6 +29,9 @@ class Profile:
     sgo_layout: tuple = ()     # Blockaufteilung fuer selbst erzeugte SGOs: ((start, ende), ...)
     busy_nrcs: tuple = (0x21,)  # NRCs, bei denen 33 C4/C5 wiederholt wird
     abschluss_c5: int = 0      # Abschluss-Schritt: nach je n erfolgreichen 33 C5 einer Sitzung (0 = keiner)
+    fast_chunk: int = 0        # Modus "schnell": Nutzdaten je 0x36 (0 = wie sicher)
+    fast_p3: float = 0.0       # Modus "schnell": Pause nach jeder Antwort in s (0 = wie sicher)
+    fast_belegt: bool = False  # Modus "schnell" schon am Geraet erfolgreich?
     notes: list = field(default_factory=list)
 
 
@@ -67,7 +70,7 @@ PROFILES = {
         erase_fingerprint=True, transfer_chunk=128,
         bootmode="ME7BootTool", rom_checksum="me7", obd_write=True, obd_read_via="med7diag",
         sgo_layout=((0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)),
-        busy_nrcs=(0x21, 0x23), abschluss_c5=3,
+        busy_nrcs=(0x21, 0x23), abschluss_c5=3, fast_chunk=250, fast_p3=0.010,
         notes=[
             "Bootmode lesen und schreiben am Teststeuergeraet erprobt (med7toolbox).",
             "OBD-Lesen per RequestUpload erprobt, byte-gleich zum Bootmode-Dump.",
