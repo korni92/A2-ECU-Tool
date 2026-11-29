@@ -583,8 +583,26 @@ def _obd_bin(g, a, p):
                                  "(Experte, Bootmode-Fallnetz noetig) oder Bootmode.")
     if g.sgo_vorlage() is None:
         raise WerkstattError("Keine SGO-Vorlage importiert (z.B. eine Bosch-SGO) - wird fuer Kopf und Login gebraucht")
-    report_cs(checksums.check(p.key, bytes(img)), "Pruefsumme der BIN (vorab, Sollwerte aus der BIN)")
     pol = a.pruefsumme
+    # Vorabpruefung OHNE Steuergeraet: jeder Login zaehlt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7,
+    # deshalb wird eine falsche Pruefsumme schon hier abgefangen. Der Ident-Bereich zaehlt in keiner
+    # Summe mit; die ROMSYS-Sollwerte stehen im Bootbereich -> aus dem Original (= Steuergeraet), sonst BIN.
+    ref = bytearray(img)
+    if not chip and org is not None:
+        ref[ps:pe] = org[ps:pe]
+    herkunft = ("der BIN (Bootbereich wird geschrieben)" if chip else
+                "des Original-Dumps (Bootbereich = Steuergeraet)" if org is not None else
+                "der BIN (kein Original importiert)")
+    vor = report_cs(checksums.check(p.key, bytes(ref)), f"Vorabpruefung vor dem Login, Sollwerte {herkunft}")
+    if vor is False and pol == "abbrechen":
+        raise WerkstattError("Pruefsumme falsch - abgebrochen VOR dem Login (und damit vor dem Loeschen): "
+                             "Steuergeraet und EEPROM unberuehrt (--pruefsumme korrigieren oder ohne)")
+    if vor is False and pol == "korrigieren":
+        _, kor0 = checksums.fix(p.key, bytes(ref), boot=chip)
+        ok(f"Korrektur moeglich ({kor0}) - wird nach dem Login mit den Sollwerten des Steuergeraets angewendet")
+    if not chip and org is None:
+        warn("Ohne Original-Dump stehen die ROMSYS-Sollwerte erst nach dem Login fest (Bootbereich des "
+             "Steuergeraets); weicht er von der BIN ab, wird dann noch vor dem Loeschen abgebrochen")
     nur = (a.schreiben == "aenderungen") and not chip
     if chip:
         layout = ((p.protected[0], p.protected[1]),) + tuple(p.sgo_layout)

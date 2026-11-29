@@ -105,8 +105,10 @@ a2tool obd flashen bad_test --bin tune.bin --port /dev/ttyUSB0 [--pruefsumme kor
   vor dem Löschen nach 0x80FC00 im Bootbereich und schreibt ihn danach zurück. a2tool liest ihn deshalb im
   selben Login aus dem Steuergerät (oder nimmt ihn mit `--ident original` aus dem Original-Dump) und setzt
   ihn in die BIN ein. Den Ident ändern geht nur im Bootmode (komplette BIN).
-- Prüfsummen: Multipoint und ROMSYS werden mit den Sollwerten **des Steuergeräts** geprüft (Kopf bei
-  0x808000, im selben Login gelesen). Standard: abbrechen vor dem Löschen; `--pruefsumme korrigieren`
+- Prüfsummen: zuerst **vor dem Login** (jeder Login zählt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7) mit
+  den ROMSYS-Sollwerten aus dem Bootbereich des Original-Dumps, ohne Original aus der BIN. Ist sie falsch
+  und `--pruefsumme abbrechen` gewählt, bleibt das Steuergerät samt EEPROM unberührt. Nach dem Login wird
+  noch einmal mit den Sollwerten **des Steuergeräts** geprüft (Kopf bei 0x808000, im selben Login gelesen). Standard: abbrechen vor dem Löschen; `--pruefsumme korrigieren`
   gleicht die ROMSYS-Seitensumme über ein freies Wort an einer 8-KB-Seitengrenze aus (nie im Bootbereich)
   und korrigiert danach Multipoint; `--pruefsumme ohne` flasht unverändert.
 - Jede BIN wird als Stand abgelegt (Image mit eingesetztem Ident, SGO, Korrekturen), bevor gelöscht wird.

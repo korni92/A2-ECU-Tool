@@ -365,7 +365,8 @@ class TestEchteDateien(unittest.TestCase):
                 rc2 = a2tool.main(["obd", "flashen", "t", "--bin", mp, "--trocken", "--pruefsumme", "korrigieren"])
             out = buf.getvalue()
             self.assertEqual(rc1, 1)
-            self.assertIn("VOR dem Loeschen", out)
+            self.assertIn("VOR dem Login", out)
+            self.assertIn("Vorabpruefung vor dem Login", out)
             self.assertEqual(rc2, 0)
             self.assertIn("Trockenlauf: Speicher = Stand: True", out)
             st = [x for x in g.staende() if x["name"].startswith("bin_")][-1]
