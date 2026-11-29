@@ -20,10 +20,122 @@ from tkinter import filedialog, messagebox, ttk
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from a2ecu import profiles, umgebung  # noqa: E402
+from a2ecu import profiles, sprache, umgebung  # noqa: E402
+from a2ecu.sprache import T  # noqa: E402
 from a2ecu.werkstatt import Geraet, WerkstattError  # noqa: E402
 
 A2TOOL = os.path.join(HERE, "a2tool.py")
+MONO = ("Consolas", 9) if os.name == "nt" else ("Monospace", 9)
+
+
+class mb:
+    """messagebox mit Uebersetzung von Titel und Text."""
+    @staticmethod
+    def _t(args, kw):
+        args = [T(a) if isinstance(a, str) else a for a in args]
+        for k in ("title", "message", "detail"):
+            if k in kw:
+                kw[k] = T(kw[k])
+        return args, kw
+
+    @staticmethod
+    def askyesno(*a, **kw):
+        a, kw = mb._t(a, kw)
+        return messagebox.askyesno(*a, **kw)
+
+    @staticmethod
+    def askyesnocancel(*a, **kw):
+        a, kw = mb._t(a, kw)
+        return messagebox.askyesnocancel(*a, **kw)
+
+    @staticmethod
+    def showerror(*a, **kw):
+        a, kw = mb._t(a, kw)
+        return messagebox.showerror(*a, **kw)
+
+    @staticmethod
+    def showwarning(*a, **kw):
+        a, kw = mb._t(a, kw)
+        return messagebox.showwarning(*a, **kw)
+
+    @staticmethod
+    def showinfo(*a, **kw):
+        a, kw = mb._t(a, kw)
+        return messagebox.showinfo(*a, **kw)
+
+
+def ask_open(**kw):
+    if "title" in kw:
+        kw["title"] = T(kw["title"])
+    return filedialog.askopenfilename(**kw)
+
+
+def ask_save(**kw):
+    if "title" in kw:
+        kw["title"] = T(kw["title"])
+    return filedialog.asksaveasfilename(**kw)
+
+
+_label_configure = ttk.Label.configure
+
+
+def _label_cfg(self, cnf=None, **kw):
+    if isinstance(kw.get("text"), str):
+        kw["text"] = T(kw["text"])
+    return _label_configure(self, cnf, **kw)
+
+
+ttk.Label.configure = ttk.Label.config = _label_cfg
+
+
+def uebersetze(w):
+    """Alle festen Beschriftungen eines Fensters in die aktuelle Sprache (rekursiv)."""
+    if sprache.aktuell() == "de":
+        return
+    try:
+        t = w.cget("text")
+        if isinstance(t, str) and t.strip():
+            w.configure(text=T(t))
+    except tk.TclError:
+        pass
+    if isinstance(w, ttk.Treeview):
+        for c in ("#0",) + tuple(w["columns"]):
+            try:
+                h = w.heading(c, "text")
+                if h:
+                    w.heading(c, text=T(h))
+            except tk.TclError:
+                pass
+    if isinstance(w, ttk.Notebook):
+        for tab in w.tabs():
+            txt = w.tab(tab, "text")
+            w.tab(tab, text=f"  {T(txt.strip())}  ")
+    if isinstance(w, tk.Menu):
+        end = w.index("end")
+        for i in range(0 if end is None else end + 1):
+            try:
+                w.entryconfigure(i, label=T(w.entrycget(i, "label")))
+            except tk.TclError:
+                pass
+    if isinstance(w, ttk.Menubutton):
+        try:
+            uebersetze(w.nametowidget(w["menu"]))
+        except (tk.TclError, KeyError):
+            pass
+    for c in w.winfo_children():
+        uebersetze(c)
+
+
+def python_exe():
+    """Unter Windows mit pythonw.exe gestartet: a2tool trotzdem mit python.exe (Ausgabe ueber die Pipe)."""
+    exe = sys.executable
+    if os.name == "nt" and os.path.basename(exe).lower() == "pythonw.exe":
+        cand = os.path.join(os.path.dirname(exe), "python.exe")
+        if os.path.exists(cand):
+            return cand
+    return exe
+
+
 ROOT = os.environ.get("A2ECU_WERKSTATT", os.path.join(os.getcwd(), "werkstatt"))
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
 HEX_RE = re.compile(r"(0x)?[0-9A-Fa-f]+")
@@ -84,7 +196,7 @@ def check_range(profile, adr, n, boot_ok=False):
 class Dialog(tk.Toplevel):
     def __init__(self, master, title):
         super().__init__(master)
-        self.title(title)
+        self.title(T(title))
         self.transient(master)
         self.resizable(True, False)
         self.result = None
@@ -100,6 +212,7 @@ class Dialog(tk.Toplevel):
         ttk.Button(f, text="Abbrechen", command=self.destroy).pack(side="right", padx=6)
 
     def run(self):
+        uebersetze(self)
         self.grab_set()
         self.wait_window()
         return self.result
@@ -185,7 +298,7 @@ class NewStandDialog(Dialog):
         self.datei = tk.StringVar()
         ttk.Entry(df, textvariable=self.datei, width=40).pack(side="left", padx=4, fill="x", expand=True)
         ttk.Button(df, text="...", width=3, command=lambda: self.datei.set(
-            filedialog.askopenfilename(parent=self, title="Komplettes Flash-Image (BIN/SGO)") or self.datei.get())
+            ask_open(parent=self, title="Komplettes Flash-Image (BIN/SGO)") or self.datei.get())
         ).pack(side="left")
         self.datei.trace_add("write", lambda *a: self.validate())
         cs = ttk.Frame(b)
@@ -228,7 +341,7 @@ class NewStandDialog(Dialog):
         ent = ttk.Entry(self.uframe, textvariable=f, width=30)
         ent.grid(row=r, column=0, padx=2)
         pick = ttk.Button(self.uframe, text="...", width=3,
-                          command=lambda: f.set(filedialog.askopenfilename(parent=self, title="Quelle (BIN/SGO)") or f.get()))
+                          command=lambda: f.set(ask_open(parent=self, title="Quelle (BIN/SGO)") or f.get()))
         pick.grid(row=r, column=1)
         ea = ttk.Entry(self.uframe, textvariable=a, width=10)
         ee = ttk.Entry(self.uframe, textvariable=e, width=10)
@@ -337,7 +450,7 @@ class BinObdDialog(Dialog):
         self.datei = tk.StringVar()
         ttk.Entry(b, textvariable=self.datei, width=50).grid(row=1, column=1, sticky="we", pady=(8, 0))
         ttk.Button(b, text="...", width=3, command=lambda: self.datei.set(
-            filedialog.askopenfilename(parent=self, title="Komplette BIN", filetypes=[("BIN", "*.bin *.BIN *.ori"),
+            ask_open(parent=self, title="Komplette BIN", filetypes=[("BIN", "*.bin *.BIN *.ori"),
                                                                                     ("alle", "*")]) or self.datei.get())
         ).grid(row=1, column=2, pady=(8, 0))
         ia, ie = p.ident_bereich or (0, 0)
@@ -438,7 +551,7 @@ class EepromBootDialog(Dialog):
                         value="datei", variable=self.art).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.datei = tk.StringVar()
         ttk.Entry(b, textvariable=self.datei, width=50).grid(row=5, column=0, sticky="we", padx=(20, 6))
-        ttk.Button(b, text="...", width=3, command=lambda: (self.datei.set(filedialog.askopenfilename(
+        ttk.Button(b, text="...", width=3, command=lambda: (self.datei.set(ask_open(
             parent=self, title="EEPROM-Datei", filetypes=[("EEPROM", "*.bin *.BIN"), ("alle", "*")]) or self.datei.get()),
             self.art.set("datei"))).grid(row=5, column=1, sticky="w")
         ttk.Label(b, text="Vor dem Schreiben wird das aktuelle EEPROM gelesen und gesichert, danach zurueckgelesen "
@@ -519,6 +632,7 @@ class EnvDialog(Dialog):
         f = ttk.Frame(self, padding=(10, 0, 10, 10))
         f.pack(fill="x")
         ttk.Button(f, text="Schliessen", command=self.destroy).pack(side="right")
+        uebersetze(self)
 
 
 # =============================================================================== Hauptfenster
@@ -573,6 +687,11 @@ class App(tk.Tk):
         mb.pack(side="left", padx=6)
         self.env_btn = ttk.Button(top, text="Umgebung ...", command=lambda: EnvDialog(self, self.env))
         self.env_btn.pack(side="right")
+        self.lang = tk.StringVar(value=sprache.SPRACHEN[sprache.aktuell()])
+        lc = ttk.Combobox(top, textvariable=self.lang, values=list(sprache.SPRACHEN.values()),
+                          state="readonly", width=9)
+        lc.pack(side="right", padx=(0, 8))
+        lc.bind("<<ComboboxSelected>>", lambda e: self.sprache_wechseln())
         self.env_lbl = ttk.Label(top, text="")
         self.env_lbl.pack(side="right", padx=6)
 
@@ -732,11 +851,11 @@ class App(tk.Tk):
         self.plabel.pack(side="left", padx=6)
         body = ttk.PanedWindow(lower, orient="horizontal")
         body.pack(fill="both", expand=True)
-        self.plist = tk.Listbox(body, width=46, height=10, font=("Monospace", 9), activestyle="none")
+        self.plist = tk.Listbox(body, width=46, height=10, font=MONO, activestyle="none")
         body.add(self.plist, weight=1)
         of2 = ttk.Frame(body)
         body.add(of2, weight=3)
-        self.out = tk.Text(of2, height=12, font=("Monospace", 9), wrap="none")
+        self.out = tk.Text(of2, height=12, font=MONO, wrap="none")
         ys = ttk.Scrollbar(of2, orient="vertical", command=self.out.yview)
         self.out.configure(yscrollcommand=ys.set)
         ys.pack(side="right", fill="y")
@@ -748,6 +867,31 @@ class App(tk.Tk):
         self.out.tag_configure("ok", foreground="green")
         self.out.tag_configure("warn", foreground="#b36b00")
         self.out.tag_configure("cmd", foreground="gray")
+        uebersetze(self)
+
+    def sprache_wechseln(self):
+        neu = {v: k for k, v in sprache.SPRACHEN.items()}[self.lang.get()]
+        if neu == sprache.aktuell():
+            return
+        if self.proc:
+            mb.showwarning("Laeuft noch", "Es laeuft bereits eine Aktion.", parent=self)
+            self.lang.set(sprache.SPRACHEN[sprache.aktuell()])
+            return
+        merk = dict(dev=self.dev.get(), port=self.port.get(), addr=self.addr.get(), verbose=self.verbose.get(),
+                    modus=self.modus.get(), tab=self.nb.index("current"), log=self.out.get("1.0", "end-1c"))
+        sprache.setzen(neu)
+        for w in list(self.winfo_children()):
+            w.destroy()
+        self._build()
+        self.dev.set(merk["dev"])
+        self.port.set(merk["port"])
+        self.addr.set(merk["addr"])
+        self.verbose.set(merk["verbose"])
+        self.modus.set(merk["modus"])
+        self.out.insert("end", merk["log"])
+        self.refresh_env()
+        self.refresh_devices()
+        self.nb.select(merk["tab"])
 
     # ------------------------------------------------------------------ Daten
     def refresh_env(self):
@@ -889,18 +1033,20 @@ class App(tk.Tk):
 
     def run(self, args, stdin_text=None, on_done=None):
         if self.proc:
-            messagebox.showwarning("Laeuft noch", "Es laeuft bereits eine Aktion.", parent=self)
+            mb.showwarning("Laeuft noch", "Es laeuft bereits eine Aktion.", parent=self)
             return
-        cmd = [sys.executable, "-u", A2TOOL] + args
+        cmd = [python_exe(), "-u", A2TOOL] + args
         self.plist.delete(0, "end")
         self.pbar["value"] = 0
         self.plabel.config(text="")
         self.plan_n = self.plan_cur = 0
         self.plan_gesamt = False
         self.log("$ a2tool " + " ".join(args), "cmd")
-        env = dict(os.environ, A2ECU_WERKSTATT=ROOT, PYTHONUNBUFFERED="1")
+        env = dict(os.environ, A2ECU_WERKSTATT=ROOT, PYTHONUNBUFFERED="1", PYTHONUTF8="1",
+                   PYTHONIOENCODING="utf-8", A2ECU_SPRACHE=sprache.aktuell())
         self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                     cwd=HERE, env=env)
+                                     cwd=HERE, env=env,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.on_done = on_done
         if stdin_text is not None:
             self.proc.stdin.write(stdin_text.encode())
@@ -978,7 +1124,7 @@ class App(tk.Tk):
             self.plan_n = n
             self.plist.insert("end", f"  {i:2d}/{n} {m.group(3)}")
             return
-        m = re.search(r"\[Schritt (\d+)/(\d+)\] (.*)", line)
+        m = re.search(r"\[(?:Schritt|Step) (\d+)/(\d+)\] (.*)", line)
         if m:
             i, n = int(m.group(1)), int(m.group(2))
             for k in range(1, i):
@@ -990,9 +1136,9 @@ class App(tk.Tk):
             if not self.plan_gesamt:
                 self.pbar["value"] = 100 * (i - 1) / n
             return
-        m = re.search(r"\[(Fertig|Abbruch)\] ?(.*)", line)
+        m = re.search(r"\[(Fertig|Abbruch|Done|Aborted)\] ?(.*)", line)
         if m:
-            if m.group(1) == "Fertig":
+            if m.group(1) in ("Fertig", "Done"):
                 for k in range(1, self.plist.size() + 1):
                     self._mark(k, "\u2713")
                 self.pbar["value"] = 100
@@ -1001,11 +1147,11 @@ class App(tk.Tk):
                 self._mark(self.plan_cur, "\u2717")
                 self.plabel.config(text=f"Abbruch: {m.group(2)}"[:80])
             return
-        m = re.search(r"Gesamt\s+(\d+) %", line)
+        m = re.search(r"(?:Gesamt|Total)\s+(\d+) %", line)
         if m:
             self.plan_gesamt = True
             self.pbar["value"] = int(m.group(1))
-            rest = re.search(r"noch ca\.\s*([\d.]+) min", line)
+            rest = re.search(r"(?:noch ca\.|approx\.)\s*([\d.]+) min", line)
             if rest and self.plan_cur:
                 base = self.plabel.cget("text").split("  (")[0]
                 self.plabel.config(text=f"{base}  (noch ca. {rest.group(1)} min)"[:90])
@@ -1016,7 +1162,7 @@ class App(tk.Tk):
             self.pbar["value"] = 100 * (self.plan_cur - 1 + pct / 100) / self.plan_n
 
     def stop(self):
-        if self.proc and messagebox.askyesno(
+        if self.proc and mb.askyesno(
                 "Abbrechen", "Laufende Aktion wirklich abbrechen?\n\nWaehrend des Loeschens oder Schreibens kann das "
                 "Steuergeraet danach im Bootloader bleiben. Rueckweg: 'Original zurueck'.", parent=self):
             self.proc.terminate()
@@ -1038,7 +1184,7 @@ class App(tk.Tk):
             self.run(args, on_done=lambda rc: (self.dev.set(name), self.refresh_devices()))
 
     def do_import(self):
-        path = filedialog.askopenfilename(parent=self, title="Original importieren (BIN, SGO, EEPROM)",
+        path = ask_open(parent=self, title="Original importieren (BIN, SGO, EEPROM)",
                                           filetypes=[("Flash/SGO/EEPROM", "*.bin *.BIN *.ori *.sgo *.SGO"), ("alle", "*")])
         if not path:
             return
@@ -1048,7 +1194,7 @@ class App(tk.Tk):
         with open(path, "rb") as f:
             magic = f.read(17)
         if magic != b"SGML Object File\x00" and size not in (p.image_size, 512, 1024):
-            if not messagebox.askyesno("Groesse", f"{size} Byte passt weder zu Flash ({p.image_size}) noch EEPROM.\n"
+            if not mb.askyesno("Groesse", f"{size} Byte passt weder zu Flash ({p.image_size}) noch EEPROM.\n"
                                                   "Trotzdem als Flash importieren?", parent=self):
                 return
             args += ["--art", "flash"]
@@ -1066,7 +1212,7 @@ class App(tk.Tk):
         p = self.g.profile
         belegt = bool(p.sgo_layout) and p.obd_write and p.obd_flash.startswith("belegt")
         if not belegt and (v and v["art"] == "sgo_fremd" or (p.key != "4mv" and not v)):
-            if not messagebox.askyesno("Experimentell", "Fuer dieses Steuergeraet gibt es keine passende Original-SGO.\n"
+            if not mb.askyesno("Experimentell", "Fuer dieses Steuergeraet gibt es keine passende Original-SGO.\n"
                                                          "Eine neue Blockaufteilung erzeugen (EXPERIMENTELL)?", parent=self):
                 return
             args.append("--experimentell")
@@ -1088,7 +1234,7 @@ class App(tk.Tk):
                     + ("Danach wird abgeschlossen: Bit 7 wird geloescht, 0x1EA (Programmierungen) zaehlt +1."
                        if erzw else "Bit 7 bleibt bis zur naechsten Programmierung ('Lesen: Bit 7 loeschen' "
                                     "schliesst danach ab)."))
-        if messagebox.askyesno("Flash lesen", txt + "\n\nStarten?", parent=self):
+        if mb.askyesno("Flash lesen", txt + "\n\nStarten?", parent=self):
             self.run(["obd", "lesen", self.g.name] + (["--abschluss-erzwingen"] if erzw else []) + self.conn_args())
 
     # Pruefsummen / Bootbereich: Rueckfragen im Fenster, a2tool bekommt dann die Flags
@@ -1104,7 +1250,7 @@ class App(tk.Tk):
                 return None
             flags.append("--pruefsumme-falsch-ok")
         elif cs["ok"] is None:
-            if not messagebox.askyesno("Pruefsumme", f"Pruefsumme nicht pruefbar ({cs['text']}).\nWeiter?", parent=self):
+            if not mb.askyesno("Pruefsumme", f"Pruefsumme nicht pruefbar ({cs['text']}).\nWeiter?", parent=self):
                 return None
         return flags
 
@@ -1121,7 +1267,7 @@ class App(tk.Tk):
     def fix_checksum(self):
         s = self.selected()[0]
         c = s.get("pruefsumme") or {}
-        if messagebox.askyesno("Pruefsumme korrigieren",
+        if mb.askyesno("Pruefsumme korrigieren",
                                f"Stand {s['id']} '{s['name']}': {c.get('text', '')}\n\n"
                                "Korrigierte Kopie als NEUEN Stand anlegen? Der Stand selbst bleibt unveraendert.",
                                parent=self):
@@ -1134,7 +1280,7 @@ class App(tk.Tk):
         exp = ("EXPERIMENTELL" in (s.get("sgo") or {}).get("art", "") or p.obd_flash.startswith("teilweise")
                or not p.obd_write)
         if exp:
-            if not dry and not messagebox.askyesno(
+            if not dry and not mb.askyesno(
                     "Experimentell", "Der OBD-Ablauf fuer dieses Steuergeraet ist nicht vollstaendig belegt.\n"
                     + (p.obd_flash + "\n" if not p.obd_write else "")
                     + "\nNur mit Fallnetz (Bootmode) fortfahren?", parent=self):
@@ -1166,7 +1312,7 @@ class App(tk.Tk):
             self.run(args + ["--trocken"])
             return
         if not self.port.get() or not self.env_ok("pyserial"):
-            messagebox.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
+            mb.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
             return
         if chip:
             text = (f"CHIP-ERASE: der GESAMTE Flash von {self.g.name} wird geloescht, auch Bootloader und "
@@ -1186,27 +1332,27 @@ class App(tk.Tk):
         self.run(["diag", aktion, self.g.name] + self.conn_args())
 
     def diag_clear(self):
-        if messagebox.askyesno("Fehlerspeicher loeschen",
+        if mb.askyesno("Fehlerspeicher loeschen",
                                "Fehlerspeicher wirklich loeschen?\nDie Eintraege werden vorher angezeigt und "
                                "stehen danach im Ausgabefenster.", parent=self):
             self.run(["diag", "loeschen", self.g.name, "--ja"] + self.conn_args())
 
     def obd_flash_file(self):
-        path = filedialog.askopenfilename(parent=self, title="SGO-Datei flashen",
+        path = ask_open(parent=self, title="SGO-Datei flashen",
                                           filetypes=[("SGO", "*.sgo *.SGO"), ("alle", "*")])
         if not path:
             return
         try:
             img, x, _ = self.g.sgo_bild(path)
         except (WerkstattError, ValueError) as e:
-            messagebox.showerror("SGO-Datei", str(e), parent=self)
+            mb.showerror("SGO-Datei", str(e), parent=self)
             return
         p = self.g.profile
         bl = "\n".join(f"  0x{b.start:06X}-0x{b.end:06X}" for b in x.blocks)
         args = ["obd", "flashen", self.g.name, "--sgo", path, "--modus", self.modus.get()]
         if not p.obd_write:
             args.append("--experimentell")
-        r = messagebox.askyesnocancel(
+        r = mb.askyesnocancel(
             "SGO-Datei", f"{os.path.basename(path)}\n{x.name}, Bloecke:\n{bl}\n\n"
             "Erst einen Trockenlauf gegen das simulierte Steuergeraet machen?\n"
             "Ja = Trockenlauf, Nein = jetzt echt flashen", parent=self)
@@ -1216,9 +1362,9 @@ class App(tk.Tk):
             self.run(args + ["--trocken"])
             return
         if not self.port.get() or not self.env_ok("pyserial"):
-            messagebox.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
+            mb.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
             return
-        if not p.obd_write and not messagebox.askyesno(
+        if not p.obd_write and not mb.askyesno(
                 "Experimentell", p.obd_flash + "\n\nNur mit Fallnetz (Bootmode) fortfahren?", parent=self):
             return
         gates = self.write_gates(img)
@@ -1240,11 +1386,11 @@ class App(tk.Tk):
             self.run(args + self.conn_args(), stdin_text="FLASHEN\n")
 
     def boot_read(self):
-        if messagebox.askyesno("Bootmode", BOOT_HINWEIS + "\n\nBootmode aktiv?", parent=self):
+        if mb.askyesno("Bootmode", BOOT_HINWEIS + "\n\nBootmode aktiv?", parent=self):
             self.run(["boot", "lesen", self.g.name, "--port", self.port.get()])
 
     def boot_eeprom_read(self):
-        if messagebox.askyesno("Bootmode: EEPROM lesen", BOOT_HINWEIS + "\n\nBootmode aktiv?", parent=self):
+        if mb.askyesno("Bootmode: EEPROM lesen", BOOT_HINWEIS + "\n\nBootmode aktiv?", parent=self):
             self.run(["boot", "eeprom-lesen", self.g.name, "--port", self.port.get()])
 
     def boot_eeprom_write(self):
@@ -1262,14 +1408,14 @@ class App(tk.Tk):
         self._boot_write(img, ["boot", "schreiben", self.g.name, s["id"]], f"Stand {s['id']} '{s['name']}'")
 
     def boot_write_file(self):
-        path = filedialog.askopenfilename(parent=self, title="Komplettes Flash-Image schreiben (BIN/SGO)",
+        path = ask_open(parent=self, title="Komplettes Flash-Image schreiben (BIN/SGO)",
                                           filetypes=[("Flash/SGO", "*.bin *.BIN *.ori *.sgo *.SGO"), ("alle", "*")])
         if not path:
             return
         try:
             img = self.g._load_foreign(path)
         except (WerkstattError, ValueError) as e:
-            messagebox.showerror("Datei", str(e), parent=self)
+            mb.showerror("Datei", str(e), parent=self)
             return
         self._boot_write(img, ["boot", "schreiben", self.g.name, "--datei", path],
                          f"Datei {os.path.basename(path)} (wird als Stand abgelegt)")

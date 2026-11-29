@@ -84,18 +84,27 @@ def fail(t):
     say("  FEHLER " + t)
 
 
+def _eingabe(prompt):
+    """input(); kommt die Antwort aus einer Pipe (GUI), wird der Zeilenumbruch nachgeholt."""
+    r = input(prompt)
+    if not sys.stdin.isatty():
+        print(flush=True)
+    return r
+
+
 def confirm(prompt, assume=False):
     if assume:
         return True
     try:
-        return input(f"  {prompt} [j/N] ").strip().lower() in ("j", "ja", "y", "yes")
+        return _eingabe(f"  {prompt} [j/N] ").strip().lower() in ("j", "ja", "y", "yes")
     except EOFError:
         return False
 
 
 def confirm_word(prompt, word):
     try:
-        return input(f"  {prompt}\n  Zum Fortfahren '{word}' eintippen: ").strip() == word
+        say(f"  {prompt}")
+        return _eingabe(f"  Zum Fortfahren '{word}' eintippen: ").strip() == word
     except EOFError:
         return False
 
@@ -955,7 +964,7 @@ def _boot_eeprom(g, a, boot, tool, port):
     if not same:
         say(f"  Sicherung zurueckschreiben: a2tool boot eeprom-schreiben {g.name} --datei {sich} --port {port}")
     logp = g.protokoll_pfad("boot_eeprom")
-    with open(logp, "w") as f:
+    with open(logp, "w", encoding="utf-8") as f:
         f.write(json.dumps({"quelle": quelle, "sicherung": sich, "neu": neu_p, "diff": [[i, x, y] for i, x, y in diff],
                             "ergebnis": "ok" if same else "abweichung", "ausgabe": out[-4000:]},
                            ensure_ascii=False) + "\n")
@@ -1045,7 +1054,7 @@ def cmd_boot(a):
         result = "ok" if same else "rueckleseprobe_abweichung"
     st.fertig(result == "ok", "Schreiben abgeschlossen" if result == "ok" else result)
     logp = g.protokoll_pfad("boot_schreiben")
-    with open(logp, "w") as f:
+    with open(logp, "w", encoding="utf-8") as f:
         f.write(json.dumps({"ausgabe": out[-4000:]}, ensure_ascii=False) + "\n")
     g.merke_geflasht(s, "bootmode", result, logp)
 
@@ -1336,6 +1345,14 @@ def build_parser():
 
 
 def main(argv=None):
+    for strom in (sys.stdout, sys.stderr):      # Windows-Konsole/Pipe: nie an Sonderzeichen scheitern
+        try:
+            strom.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError):
+            pass
+    from a2ecu import sprache
+    if sprache.aktuell() != "de" and not isinstance(sys.stdout, sprache.UebersetzerStrom):
+        sys.stdout = sprache.UebersetzerStrom(sys.stdout)
     ap = build_parser()
     a = ap.parse_args(argv)
     if a.cmd == "sgo" and a.aktion == "bauen":

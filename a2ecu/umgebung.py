@@ -3,7 +3,6 @@ Pruefung der Arbeitsumgebung: was ist installiert, was fehlt, wofuer wird es geb
 Wird von 'a2tool umgebung' und von der GUI benutzt.
 """
 import glob
-import grp
 import importlib.util
 import os
 import shutil
@@ -27,13 +26,23 @@ def _module(name):
 
 
 def serial_ports():
+    """[(geraet, beschreibung)] - Linux ueber /dev/serial/by-id, sonst (Windows: COMx) ueber pyserial."""
     out = []
-    for p in sorted(glob.glob("/dev/serial/by-id/*")):
-        out.append((os.path.realpath(p), os.path.basename(p)))
-    known = {r for r, _ in out}
-    for p in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")):
-        if p not in known:
-            out.append((p, os.path.basename(p)))
+    if os.name != "nt":
+        for p in sorted(glob.glob("/dev/serial/by-id/*")):
+            out.append((os.path.realpath(p), os.path.basename(p)))
+        known = {r for r, _ in out}
+        for p in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")):
+            if p not in known:
+                out.append((p, os.path.basename(p)))
+        if out:
+            return out
+    try:
+        from serial.tools import list_ports
+        for c in sorted(list_ports.comports(), key=lambda c: c.device):
+            out.append((c.device, c.description or c.device))
+    except Exception:
+        pass
     return out
 
 
@@ -55,7 +64,9 @@ def pruefen(cwd=None):
                      "K-Line (OBD) und Bootmode", "pip install pyserial"))
     pkt.append(Punkt("tkinter", "ok" if _module("tkinter") else "warn",
                      "installiert" if _module("tkinter") else "nicht installiert",
-                     "nur fuer die grafische Oberflaeche", "sudo apt install python3-tk"))
+                     "nur fuer die grafische Oberflaeche",
+                     "Python von python.org installieren (Tcl/Tk anhaken)" if os.name == "nt"
+                     else "sudo apt install python3-tk"))
     for fn, zweck in (("med7diag.py", "K-Line-Transport, MED7 OBD-Lesen"), ("med7toolbox.py", "Bootmode-Aufruf, Diagnose")):
         ok = os.path.exists(os.path.join(HERE, fn))
         pkt.append(Punkt(fn, "ok" if ok else "fehlt", "vorhanden" if ok else "fehlt im Programmordner", zweck,
@@ -80,7 +91,21 @@ def pruefen(cwd=None):
     pkt.append(Punkt("Serieller Port", "ok" if ports else "warn",
                      ", ".join(f"{d} ({n})" for d, n in ports) or "kein USB-Seriell-Adapter gefunden",
                      "K-Line / KKL-Kabel", "KKL-Kabel einstecken"))
+    if os.name == "nt":
+        from a2ecu.kline import ftdi_latenz_windows
+        for dev, _ in ports:
+            val = ftdi_latenz_windows(dev)
+            if val is not None:
+                pkt.append(Punkt(f"FTDI-Latenz {dev}", "ok" if val <= 2 else "warn", f"{val} ms",
+                                 "Timing beim Slow Init",
+                                 f"Geraete-Manager -> {dev} -> Anschlusseinstellungen -> Erweitert -> "
+                                 "Wartezeit (Latency Timer) = 1 ms"))
+        if sys.version_info < (3, 11):
+            pkt.append(Punkt("Python-Timer", "warn", f"Python {v.major}.{v.minor}",
+                             "K-Line-Timing unter Windows", "Python 3.11 oder neuer (genaue Wartezeiten)"))
+        return pkt
     try:
+        import grp
         groups = {grp.getgrgid(g).gr_name for g in os.getgroups()}
         in_dialout = "dialout" in groups or os.geteuid() == 0
     except Exception:

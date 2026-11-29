@@ -43,7 +43,7 @@ def a3(v):
 class Logger:
     def __init__(self, path=None, echo=None):
         self.path, self.echo = path, echo
-        self.f = open(path, "a") if path else None
+        self.f = open(path, "a", encoding="utf-8") if path else None
 
     def __call__(self, kind, **kw):
         rec = {"t": round(time.time(), 3), "art": kind, **kw}

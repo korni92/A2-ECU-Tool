@@ -17,6 +17,69 @@ if HERE not in sys.path:
 import med7diag as diag  # noqa: E402
 
 
+class KLineWin(diag.KLine):
+    """Windows: pyserial-Ports haben dort kein fileno(), select() geht nicht. Gelesen wird durch Abfragen
+    von in_waiting mit kurzen Pausen (Python ab 3.11 schlaeft unter Windows millisekundengenau).
+    Slow Init (Break), Echo-Pruefung und alles Weitere kommen unveraendert aus med7diag.KLine."""
+
+    def __init__(self, port, baud=10400, trace=None):
+        if diag.serial is None:
+            sys.exit("pyserial fehlt: pip install pyserial")
+        self.trace = trace or diag.Trace(False)
+        self.ser = diag.serial.Serial(port, baud, timeout=0)
+        self.hint = latenz_hinweis_windows(port)
+
+    def read(self, n, timeout):
+        buf = bytearray()
+        deadline = time.monotonic() + timeout
+        while len(buf) < n:
+            waiting = self.ser.in_waiting
+            if waiting:
+                buf += self.ser.read(min(waiting, n - len(buf)))
+                continue
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.0005)
+        if buf:
+            self.trace("RX", diag.hexs(buf))
+        return bytes(buf)
+
+
+def latenz_hinweis_windows(port):
+    """FTDI unter Windows: Latency Timer steht ab Werk auf 16 ms (Geraete-Manager). Fuer den Slow Init
+    und die Echo-Pruefung sind 1 ms noetig. Gibt einen Hinweistext zurueck oder None."""
+    val = ftdi_latenz_windows(port)
+    if val is None or val <= 2:
+        return None
+    return (f"Hinweis: FTDI-Latency-Timer von {port} steht auf {val} ms. Geraete-Manager -> Anschluesse -> "
+            f"{port} -> Eigenschaften -> Anschlusseinstellungen -> Erweitert -> Wartezeit (Latency Timer) = 1 ms")
+
+
+def ftdi_latenz_windows(port):
+    """Liest den Latency Timer eines FTDI-Ports aus der Registry (None = unbekannt/kein FTDI)."""
+    if os.name != "nt":
+        return None
+    try:
+        import winreg
+        base = r"SYSTEM\CurrentControlSet\Enum\FTDIBUS"
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, base) as k:
+            for i in range(winreg.QueryInfoKey(k)[0]):
+                dev = winreg.EnumKey(k, i)
+                try:
+                    with winreg.OpenKey(k, dev + r"\0000\Device Parameters") as dp:
+                        if winreg.QueryValueEx(dp, "PortName")[0].upper() == port.upper():
+                            return int(winreg.QueryValueEx(dp, "LatencyTimer")[0])
+                except OSError:
+                    continue
+    except Exception:
+        return None
+    return None
+
+
+def make_link(port, trace):
+    return KLineWin(port, trace=trace) if os.name == "nt" else diag.KLine(port, trace=trace)
+
+
 class Kwp(diag.KWP2000):
     def __init__(self, link, trace, addressed=False, target=0x10, source=0xF1):
         super().__init__(link, trace)
@@ -47,7 +110,7 @@ class Connection:
         self.how = ""
 
     def __enter__(self):
-        self.link = diag.KLine(self.port, trace=self.trace)
+        self.link = make_link(self.port, self.trace)
         if self.link.hint:
             self.status(self.link.hint)
         self.reconnect()

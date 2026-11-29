@@ -8,6 +8,8 @@ import sys
 import tempfile
 import unittest
 
+os.environ["A2ECU_SPRACHE"] = "de"   # Tests pruefen deutsche Ausgabe, unabhaengig von ~/.a2ecu.json
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from a2ecu import checksums, flash, profiles, sa2, sgo, sim, werkstatt  # noqa: E402
@@ -530,3 +532,29 @@ class TestEepromBoot(unittest.TestCase):
         self.assertEqual(calls, ["lesen", "schreiben", "lesen"])      # Sicherung, Schreiben, Rueckleseprobe
         self.assertEqual(eeprom.status(chip["d"]), (0, 7, 4))
         self.assertEqual(eeprom.status(chip["d"], 31), (0, 7, 4))
+
+
+class TestSprache(unittest.TestCase):
+    def test_englisch(self):
+        from a2ecu import sprache
+        alt = sprache._aktuell
+        try:
+            sprache._aktuell = "en"
+            z = sprache.zeile
+            self.assertEqual(z("  OK     Verbindung: KWP2000 ueber 0x11"), "  OK     Connection: KWP2000 via 0x11")
+            self.assertEqual(z("  [Schritt 3/4] EEPROM schreiben (Bootmode)"), "  [Step 3/4] Write EEPROM (boot mode)")
+            self.assertIn("this cycle (pending), stored",
+                          z("  P0122 / VAG 16506  Status 0x62: in diesem Zyklus (pending), gespeichert"))
+            self.assertEqual(z("  ganz unbekannter Text"), "  ganz unbekannter Text")
+            self.assertEqual(sprache.T("Rueckweg: Vollstaendiges Original o1 (a.bin, SHA 12)"),
+                             "Way back: Complete original o1 (a.bin, SHA 12)")
+        finally:
+            sprache._aktuell = alt
+
+    def test_woerterbuch_eindeutig(self):
+        from a2ecu.sprache_en import EINTRAEGE
+        de = [d for d, _ in EINTRAEGE]
+        doppelt = {d for d in de if de.count(d) > 1 and len({e for x, e in EINTRAEGE if x == d}) > 1}
+        self.assertEqual(doppelt, set())
+        for d, e in EINTRAEGE:
+            self.assertEqual(d.count("{}"), e.count("{}"), d)
