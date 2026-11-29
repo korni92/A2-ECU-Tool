@@ -62,6 +62,9 @@ class VagFlasher:
     def __init__(self, kwp, profile, log=None, status=print, poll_timeout=300.0):
         self.kwp, self.p = kwp, profile
         self.first_delay = 0.0 if getattr(kwp, "simulated", False) else 1.0
+        self.c5_ok = 0               # erfolgreiche 33-C5-Abfragen in dieser Sitzung
+        self.upload_done = False     # nach 0x35 laesst der MED7-Bootloader den Abschluss aus
+        self.abschluss = True
         self.log = log or Logger()
         self.status = status
         self.poll_timeout = poll_timeout
@@ -177,9 +180,31 @@ class VagFlasher:
         r = self.poll([0x33, 0xC5], "check-ergebnis", [0x73, 0xC5])
         if len(r) > 2 and r[2] != 0x00:
             raise FlashAbort(f"Pruefung fehlgeschlagen: {r.hex(' ')}")
+        self.c5_ok += 1
+
+    def finish(self):
+        """Abschluss wie ein offizieller Tester (MED7: Code 0xA4B8). Der Bootloader erledigt ihn bei
+        der n-ten erfolgreichen 33-C5-Abfrage einer Sitzung: ROMSYS-Pruefung, bei Erfolg EEPROM
+        0x1E8 = 0 und Zaehler 0x1EA +1. Die Antwort ist in beiden Faellen 73 C5 00."""
+        n = getattr(self.p, "abschluss_c5", 0)
+        if not n or not self.abschluss or not self.c5_ok:
+            return 0
+        if self.upload_done:
+            self.log("info", what="abschluss", text="nach Upload in derselben Sitzung nicht moeglich")
+            return 0
+        extra = (-self.c5_ok) % n
+        self.status(f"Abschluss ({extra} weitere Ergebnisabfrage{'n' if extra != 1 else ''} 33 C5) ...")
+        for _ in range(extra):
+            r = self.poll([0x33, 0xC5], "abschluss", [0x73, 0xC5], first_delay=0)
+            if len(r) > 2 and r[2] != 0x00:
+                raise FlashAbort(f"Abschluss: {r.hex(' ')}")
+            self.c5_ok += 1
+        self.log("info", what="abschluss", extra=extra, c5_ok=self.c5_ok)
+        return extra
 
     def upload(self, addr, size, progress=None):
         self.status(f"Upload 0x{addr:06X}, {size} Byte ...")
+        self.upload_done = True
         r = self.req([0x35, *a3(addr), 0x00, *a3(size)], timeout=5.0, what="requestupload")
         if r[:1] != b"\x75":
             raise FlashAbort(f"RequestUpload: Antwort {r.hex(' ')}")
@@ -217,6 +242,7 @@ class VagFlasher:
             self.erase(b.erase[0], b.erase[1], fingerprint)
             self.download(b.start, b.fmt, b.size, b.stream, progress)
             self.check(b.check[0], b.check[1], b.checksum)
+        self.finish()
         self.end()
 
     def read_flash(self, sa2_script, addr, size, progress=None):

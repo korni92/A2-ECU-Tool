@@ -144,6 +144,32 @@ class TestMed7Bootloader(unittest.TestCase):
         self.assertEqual(bytes(self.ecu.mem[0x18000:0x1818F]), keep)
         self.assertEqual(self.ecu.mem[0x10000:0x18000], b"\xff" * 0x8000)
 
+    def _zwei_pruefungen(self):
+        import zlib
+        for a, e in ((0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)):
+            cs = zlib.crc32(bytes(self.ecu.mem[a - 0x800000:e - 0x800000 + 1])) & 0xFFFF
+            self.f.check(a, e, cs)
+
+    def test_abschluss_wie_offiziell(self):
+        self.assertEqual(self.ecu.eeprom[0x1E8], 0x80)            # Login setzt Bit 7
+        self._zwei_pruefungen()
+        self.assertEqual(self.ecu.eeprom[0x1E8], 0x80)            # 2 Abfragen reichen nicht
+        self.assertEqual(self.f.finish(), 1)
+        self.assertEqual(self.ecu.eeprom, {0x1E8: 0x00, 0x1E9: 0x07, 0x1EA: 0x02})
+
+    def test_abschluss_romsys_falsch(self):
+        self.ecu.romsys_ok = False
+        self._zwei_pruefungen()
+        self.f.finish()
+        self.assertEqual(self.ecu.eeprom[0x1E8], 0x80)
+        self.assertEqual(self.ecu.eeprom[0x1EA], 0x01)
+
+    def test_abschluss_abschaltbar(self):
+        self.f.abschluss = False
+        self._zwei_pruefungen()
+        self.assertEqual(self.f.finish(), 0)
+        self.assertEqual(self.ecu.eeprom[0x1E8], 0x80)
+
     def test_download_format(self):
         with self.assertRaises(flash.Nrc) as c:
             self.ecu.request(bytes([0x34, 0x82, 0, 0, 0x00, 0x0E, 0, 0]))
@@ -200,6 +226,8 @@ class TestEchteDateien(unittest.TestCase):
             flash.VagFlasher(e, g.profile, status=lambda s: None).flash_sgo(new)
             self.assertEqual(bytes(e.mem), img)
             self.assertEqual(e.fingerprints, [b"A2ECU\x01"] * 2)
+            self.assertEqual(e.eeprom[0x1E8], 0x00)                  # Abschluss erreicht
+            self.assertEqual(e.eeprom[0x1EA], 0x02)
 
     def test_med7_sgo_datei_direkt(self):
         dumps = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN))

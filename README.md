@@ -135,6 +135,11 @@ Die Rückleseprobe (`--pruefen`, GUI-Haken „danach zurücklesen“) ist option
 jeder Login im MED7-Bootloader – Lesen wie Flashen – zählt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7.
 Sinnvoll ist sie vor allem, wenn eine SGO aus einem anderen Softwarestand gebaut wurde.
 
+Abschluss wie ein offizieller Tester: Der MED7-Bootloader schließt eine Programmierung bei der dritten
+erfolgreichen Ergebnisabfrage `33 C5` einer Sitzung ab (ROMSYS-Prüfung, dann EEPROM 0x1E8 = 00 und
+Zähler 0x1EA + 1). a2tool sendet nach dem letzten Block die fehlende Abfrage automatisch
+(abschaltbar mit `--ohne-abschluss`). Ein späterer Login – auch zum Lesen – setzt 0x1E8 Bit 7 wieder.
+
 Der Bootloader schreibt beim Löschen eine 6-Byte-Kennung (a2tool: `A2ECU\x01`) ins EEPROM und führt
 Flash-Flag/Zähler. Vorher EEPROM sichern, wenn es unberührt bleiben soll.
 

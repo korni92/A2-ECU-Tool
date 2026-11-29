@@ -376,6 +376,7 @@ def cmd_obd(a):
         logp = g.protokoll_pfad("trocken")
         log = flash.Logger(logp)
         f = flash.VagFlasher(ecu, p, log, say)
+        f.abschluss = not a.ohne_abschluss
         f.flash_sgo(x)
         same = all(bytes(ecu.mem[b.start - p.image_base:b.start - p.image_base + b.size]) ==
                    img[b.start - p.image_base:b.start - p.image_base + b.size] for b in x.blocks)
@@ -383,6 +384,9 @@ def cmd_obd(a):
             start[p.protected[0] - p.image_base:p.protected[1] - p.image_base + 1]
         (ok if same else fail)(f"Trockenlauf gegen Simulation ({type(ecu).__name__}): Speicher = Stand: {same}")
         (ok if prot else fail)(f"Bootbereich unberuehrt: {prot}")
+        if getattr(ecu, "eeprom", None):
+            say("  Simuliertes EEPROM danach: " + ", ".join(f"0x{k:03X}={v:02X}" for k, v in ecu.eeprom.items())
+                + ("  (Abschluss: 0x1E8 = 00, 0x1EA +1)" if ecu.eeprom.get(0x1E8) == 0 else ""))
         say(f"  {len(ecu.calls)} Anfragen, Protokoll: {logp}")
         log.close()
         return
@@ -400,12 +404,18 @@ def cmd_obd(a):
         with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
             ok(f"Verbindung: {c.how}")
             f = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
+            f.abschluss = not a.ohne_abschluss
             f.flash_sgo(x, progress=progress_printer("Download"))
             result = "ok"
             ok("Flashen abgeschlossen, Pruefroutine bestanden")
+            if p.abschluss_c5 and f.abschluss:
+                say("  Abschluss-Schritt gesendet. Nach Zuendung aus/an sollte der Flash-Status (Ident) "
+                    "0x1E8 = 00 zeigen und 0x1EA um 1 hoeher sein. Bleibt 0x1E8 = 80, war die "
+                    "ROMSYS-Summe falsch (Steuergeraet bleibt dann im Bootloader).")
             if a.pruefen:
                 if p.key in ("med7", "me7"):
-                    warn("Rueckleseprobe = weiterer Login im Bootloader: EEPROM 0x1E9 +1, 0x1E8 Bit 7 gesetzt")
+                    warn("Rueckleseprobe = weiterer Login im Bootloader: EEPROM 0x1E9 +1 und 0x1E8 Bit 7 wieder "
+                         "gesetzt (macht den Abschluss im EEPROM rueckgaengig)")
                 say("  Rueckleseprobe ...")
                 f2 = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
                 data = f2.read_flash(x.sa2, p.image_base, p.image_size, progress_printer("Lesen"))
@@ -741,6 +751,8 @@ def build_parser():
     p.add_argument("--via23", action="store_true", help="MED7 lesen: 0x23 statt RequestUpload (Hypothese)")
     p.add_argument("--sgo", help="flashen: fertige SGO-Datei direkt (wird als Stand abgelegt)")
     p.add_argument("--blockgroesse", help="Nutzdaten je 0x36 (MED7: bis 250, erprobt sind 128)")
+    p.add_argument("--ohne-abschluss", action="store_true",
+                   help="MED7: Abschluss-Schritt weglassen (EEPROM 0x1E8 bleibt 80, 0x1EA unveraendert)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.set_defaults(fn=cmd_obd)
 

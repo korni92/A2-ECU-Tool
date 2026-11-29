@@ -178,11 +178,24 @@ class SimBosch(_SimBase):
     def __init__(self, image, base=0x800000, protected_end=0x80FFFF, seed=None, header_ok=True):
         super().__init__(image, base, ref_me7, (protected_end + 1, base + len(image) - 1), seed)
         self.header_ok = header_ok
+        self.romsys_ok = True   # Ergebnis der ROMSYS-Pruefung im Abschluss-Schritt
         self.jobs = {}          # rid -> ["busy"|"ok"|"fail", busy_count]
         self.fingerprints = []
+        self.eeprom = {0x1E8: 0x00, 0x1E9: 0x06, 0x1EA: 0x01}
+        self.c5_count = 0       # [1BB5]
+        self.uploaded = False   # [9B32]
 
     def request(self, data, timeout=1.0):
         d = bytes(data)
+        if d[:2] == b"\x27\x02":
+            was = self.logged_in
+            r = super().request(data, timeout)
+            if not was:                                  # Code 0xB0F8: Zaehler + Bit 7
+                self.eeprom[0x1E9] = min(0xFF, self.eeprom[0x1E9] + 1)
+                self.eeprom[0x1E8] |= 0x80
+            return r
+        if d[:1] == b"\x35" and self.logged_in:
+            self.uploaded = True
         if d[:1] == b"\x33" and self.logged_in:
             self.calls.append(d[:8])
             return self._result(d[1])
@@ -201,7 +214,17 @@ class SimBosch(_SimBase):
         state = j[0]
         if state == "fail":
             del self.jobs[rid]       # wie im Bootloader: Fehlerbit wird beim Melden geloescht
+            if rid == 0xC5:
+                self.c5_count = 0
             raise Nrc(0x33, 0x10 if rid == 0xC4 else 0x77)
+        if rid == 0xC5 and not self.uploaded:     # Code 0xA4B8
+            if self.c5_count == 2:
+                self.c5_count = 0
+                if self.romsys_ok:
+                    self.eeprom[0x1EA] = min(0xFF, self.eeprom[0x1EA] + 1)
+                    self.eeprom[0x1E8] = 0x00
+            else:
+                self.c5_count += 1
         return bytes([0x73, rid, 0x00])
 
     def _sector_index(self, off):
