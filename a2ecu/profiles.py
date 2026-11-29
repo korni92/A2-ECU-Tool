@@ -108,6 +108,11 @@ PROFILES = {
             "Modus schnell am Geraet erprobt (29.11.2026, 20261129_185618_obd_flashen.jsonl): 250 Byte je 0x36, "
             "3432 Pakete je ~0,29 s (mit 10 ms Pause), gesamt 17 min, Abschluss-Abfrage 73 C5 00; Kontrolle per "
             "Bootmode-Lesen byte-gleich. Seither Pause wieder nach Norm (P3min 55 ms).",
+            "BIN ueber OBD am Geraet erprobt (29.11.2026): 20261129_200128_obd_bin (alles, Ident und ROMSYS-"
+            "Referenz im selben Login gelesen, danach Abschluss -> Flash-Status 00 02 02: Abschluss nach Upload+37 "
+            "bestaetigt); 20261129_203138_obd_bin (nur Aenderungen, 15 Sektoren per 31 C5 gleich, 7 Zaehler-"
+            "Resets per absichtlich falscher Pruefung, nichts geschrieben, 37 s; danach 80 03 02: kein Abschluss, "
+            "kein Bit 1 zurueckgeblieben).",
             "  Nach dem Neustart prueft der Bootloader die ROMSYS-Seitensumme (Kopf 0x808000) und "
             "startet erst dann die Anwendung.",
         ]),

@@ -83,7 +83,12 @@ a2tool boot schreiben bad_test versuch_ks --port /dev/ttyUSB0   # mit Rücklesep
 a2tool boot schreiben bad_test --datei komplett.bin --port /dev/ttyUSB0   # beliebige 1-MB-BIN inkl. Bootbereich
 ```
 
-MED7: Lesen über OBD (med7diag, RequestUpload) setzt das Programmier-Flag im EEPROM; der Flash-Inhalt bleibt gleich.
+MED7: Lesen über OBD (Bootloader-Login, RequestUpload) setzt EEPROM 0x1E8 Bit 7 und zählt 0x1E9 hoch; der
+Flash-Inhalt bleibt gleich. Mit `a2tool obd lesen NAME --abschluss-erzwingen` (GUI: „Lesen: Bit 7 löschen“)
+schließt a2tool danach ab: absichtlich falsche Prüfung über 2 Byte (Zähler auf 0), richtige Prüfung über
+256 Byte des gerade gelesenen Abbilds, dann `33 C5` bis zum Abschluss. Bit 7 ist danach weg, 0x1EA zählt
+dabei +1, obwohl nichts programmiert wurde. `--via23` liest weiter über med7diag (Hypothese, ohne Abschluss).
+`--trocken` liest gegen die Simulation.
 Schreiben über OBD ist gesperrt, nur Bootmode. Beim Schreiben im Bootmode bekommt ME7BootTool keine automatischen
 Eingaben: jede Rückfrage (unbekannte Chip-ID, Dateigröße) führt zum Abbruch, bevor gelöscht wird.
 Prüfsummen über `me7checksum.py` (nur Multipoint-Block); ME7Sum ist optional und wird, falls vorhanden, nur bei
@@ -111,7 +116,9 @@ vergleicht jeden 64-KB-Sektor vorher per 31 C5 mit der BIN und schreibt nur abwe
 Kennfeldänderung dauert so 1–2 Minuten. `--schreiben alles` löscht und schreibt alles. Damit der Bootloader
 nicht mitten im Ablauf „abschließt“ (dritte erfolgreiche Prüfung in Folge, zählt EEPROM 0x1EA hoch), setzt
 a2tool seinen Zähler bei Bedarf mit einer absichtlich falschen Prüfung über 2 Byte zurück. Abgeschlossen
-wird genau einmal am Ende; ist nichts geschrieben worden, gar nicht.
+wird genau einmal am Ende; ist nichts geschrieben worden, gar nicht – Bit 7 vom Login bleibt dann stehen.
+`--abschluss-erzwingen` (GUI: „auch abschließen, wenn nichts geschrieben wurde“) schließt auch dann ab
+(Bit 7 weg, 0x1EA +1).
 
 **Experte+: Ident überschreiben** (`--chiperase`): Chip-Erase (31 C4 00E001–00E002) löscht den GANZEN Flash
 inklusive Bootloader und Ident-Sicherung; danach wird die BIN komplett geschrieben, mit ihrem Ident (die
@@ -124,7 +131,12 @@ Steuergerät nur noch im Bootmode zu retten. Bestätigungswort `CHIPERASE`.
 a2tool diag ident bad_test --port /dev/ttyUSB0      # Ident inkl. Flash-Status (0x1E8 Flags, Logins, Programmierungen)
 a2tool diag fehler bad_test --port /dev/ttyUSB0
 a2tool diag loeschen bad_test --port /dev/ttyUSB0   # zeigt vorher und nachher
+a2tool diag eeprom bad_test --port /dev/ttyUSB0     # MED7: EEPROM 95040 über den Spiegel 0x600000
 ```
+EEPROM lesen (MED7/ME7): Development-Session, kein Login, kein Zählerschritt. Seiten, die das Steuergerät
+verweigert, ergänzt a2tool aus dem EEPROM-Schatten im RAM (nur mit gültiger Seiten-Prüfsumme, sonst 0xFF;
+`--ohne-schatten` schaltet das ab). Das Abbild wird als EEPROM-Original importiert; vollständig und
+verbindlich ist nur das EEPROM aus dem Bootmode.
 Normale Diagnose-Sitzung: kein Login, kein Zählerschritt im EEPROM. In der GUI: Bereich „Diagnose“.
 
 ### Fortschritt

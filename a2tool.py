@@ -342,20 +342,64 @@ def cmd_obd(a):
              "das Steuergeraet begrenzt zusaetzlich auf seine Antwort auf 0x34")
     if a.aktion == "lesen":
         size = int(a.groesse, 0) if a.groesse else p.image_size
-        if p.obd_read_via == "med7diag":
+        if p.obd_read_via == "med7diag" and a.via23:
             return _obd_lesen_med7diag(g, a, size)
-        logp = g.protokoll_pfad("obd_lesen")
+        erzw = bool(getattr(a, "abschluss_erzwingen", False))
+        if erzw and not p.abschluss_c5:
+            raise WerkstattError(f"{p.key}: Abschluss erzwingen nicht vorgesehen (kein Abschluss-Schritt bekannt)")
+        if p.abschluss_c5:
+            if erzw:
+                warn("Abschluss erzwingen: nach dem Lesen wird die Programmierung abgeschlossen - EEPROM 0x1E8 "
+                     "Bit 7 wird geloescht, 0x1EA (Programmierungen) zaehlt dabei +1, 0x1E9 (Logins) +1.")
+            else:
+                warn("Lesen = Login im Bootloader: EEPROM 0x1E9 +1 und 0x1E8 Bit 7 gesetzt (Flash-Inhalt bleibt "
+                     "unveraendert). Bit 7 loeschen: --abschluss-erzwingen.")
+        logp = g.protokoll_pfad("obd_lesen_trocken" if a.trocken else "obd_lesen")
         log = flash.Logger(logp)
         from a2ecu import kline
         tmpl = g.sgo_vorlage()
         script = sgomod.Sgo.parse(g.read_original(tmpl["id"])).sa2 if tmpl else (
             sa2.SA2_4MV if p.key == "4mv" else sa2.SA2_ME7)
-        with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
-            ok(f"Verbindung: {c.how}")
-            f = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
-            f.plan = fortschritt.plan_lesen(size, sec_per_byte=0.003)
-            f.plan.show()
-            data = f.read_flash(script, p.image_base, size)
+        plan = fortschritt.plan_lesen(size, sec_per_byte=0.0014 if a.trocken else 0.003, abschluss=erzw)
+        if a.trocken:
+            org = [o for o in g.flash_originale() if o["art"] == "flash"]
+            if not org:
+                raise WerkstattError("Trockenlauf Lesen: erst ein Flash-Original importieren")
+            start = bytearray(g.read_original(org[0]["id"]))
+            ecu = sim.Sim4MV(start) if p.key == "4mv" else sim.SimBosch(start, p.image_base, p.protected[1])
+            f = flash.VagFlasher(ecu, p, log, say)
+            f.plan = plan
+            plan.min_interval = 0.1
+            plan.show()
+            data = f.read_flash(script, p.image_base, size, erzwingen=erzw)
+            (ok if data == bytes(start[:size]) else fail)(f"Trockenlauf Lesen: Daten = Simulation: "
+                                                          f"{data == bytes(start[:size])}")
+            if getattr(ecu, "eeprom", None):
+                say("  Simuliertes EEPROM danach: " + ", ".join(f"0x{k:03X}={v:02X}" for k, v in ecu.eeprom.items()))
+            log.close()
+            return
+        try:
+            with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
+                ok(f"Verbindung: {c.how}")
+                if p.key in ("med7", "me7"):
+                    try:
+                        say("  Vorher: " + flash_status_text(c.kwp.read_ident(0x9C))[0])
+                        pc, pcl = c.kwp.prog_preconditions()
+                    except Exception:
+                        pc, pcl = None, []
+                    if pc:
+                        raise WerkstattError("Programmier-Session blockiert: " + "; ".join(pcl))
+                f = flash.VagFlasher(kline.ReconnectingKwp(c, say), p, log, say)
+                f.plan = plan
+                plan.show()
+                data = f.read_flash(script, p.image_base, size, erzwingen=erzw)
+        except Exception as e:
+            plan.finish(False, str(e))
+            log.close()
+            raise
+        if erzw:
+            ok("Abschluss gesendet. Nach Zuendung aus/an: Identifikation -> Flash-Status sollte Bit 7 nicht "
+               "mehr zeigen (0x1EA +1). Steht Bit 7 noch, hat der Bootloader die ROMSYS-Pruefung verworfen.")
         out = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_obd_flash.bin")
         with open(out, "wb") as fo:
             fo.write(data)
@@ -616,7 +660,8 @@ def _obd_bin(g, a, p):
         st = g.stand_mit_sgo(f"bin_{os.path.splitext(os.path.basename(a.bin))[0]}",
                              full[0]["id"] if full else "bin", work, ch, f"BIN ueber OBD: {a.bin}", new, art, v)
         ok(f"Als Stand {st['id']} '{st['name']}' abgelegt (SHA {st['sha256'][:16]})")
-        geschrieben, gleich = f.flash_sektoren(new, nur_aenderungen=nur, chip_erase=chip)
+        geschrieben, gleich = f.flash_sektoren(new, nur_aenderungen=nur, chip_erase=chip,
+                                               erzwingen=bool(getattr(a, "abschluss_erzwingen", False)))
         ok(f"{len(geschrieben)} Block/Bloecke geschrieben, {len(gleich)} waren schon gleich"
            + (": " + ", ".join(f"0x{x:06X}" for x in geschrieben) if geschrieben and len(geschrieben) < 8 else ""))
         return st, work
@@ -737,6 +782,42 @@ def cmd_diag(a):
                 say("")
                 for line in flash_status_text(raw):
                     say("  " + line)
+        elif a.aktion == "eeprom":
+            if p.key not in ("med7", "me7"):
+                raise WerkstattError(f"{p.key}: EEPROM ueber OBD nicht vorgesehen (nur MED7/ME7, Spiegel 0x600000)")
+            st = Schritte("EEPROM lesen (Development-Session, Spiegel 0x600000)",
+                          "Import und Seiten-Pruefsummen")
+            st(1)
+
+            def status(*t, end="\n", **_):
+                txt = " ".join(str(x) for x in t)
+                if txt.startswith("\r"):
+                    return              # Seitenzaehler nicht zeilenweise ins Fenster
+                say(txt)
+            image, missing = d.read_eeprom(k, status=status, shadow=not a.ohne_schatten)
+            st(2)
+            out = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_obd_eeprom.bin")
+            with open(out, "wb") as fo:
+                fo.write(image)
+            ok(f"{len(image)} Byte gelesen, SHA {werkstatt.sha256(image)[:16]} -> {out}")
+            if missing:
+                warn("Verweigert (in der Datei 0xFF): Seite " + ", ".join(
+                    f"{pg} (0x{pg * d.PAGE_SIZE:03X}, NRC 0x{n:02X})" for pg, n in sorted(missing.items()))
+                    + " - vollstaendig nur im Bootmode")
+            else:
+                ok("Alle 32 Seiten gelesen")
+            okp, bad = d.check_eeprom(image, missing)
+            (ok if not bad else warn)(f"Seiten-Pruefsummen: {len(okp)} ok, {len(bad)} falsch"
+                                      + (f" (Seiten {', '.join(map(str, bad))})" if bad else ""))
+            if len(image) > 0x1EA:
+                say("  " + flash_status_text(image[0x1E8:0x1EB])[0] + " (aus dem EEPROM-Abbild)")
+            if image in (b"\xff" * len(image), bytes(len(image))):
+                fail("Abbild leer (nur FF/00) - nicht importiert")
+                st.fertig(False, "EEPROM leer")
+                return 1
+            for r in g.importieren(out, "eeprom", "OBD gelesen" + (" (unvollstaendig)" if missing else "")):
+                ok(f"EEPROM-Original {r['id']} (SHA {r['sha256'][:16]})")
+            st.fertig(True, "EEPROM gelesen")
         elif a.aktion == "fehler":
             d.cmd_dtc(k)
         elif a.aktion == "loeschen":
@@ -1061,16 +1142,21 @@ def build_parser():
                    help="sicher = 128 Byte je 0x36; schnell = groesste Bloecke laut Steuergeraet (MED7: 250); "
                         "Pausen in beiden Faellen nach Norm")
     p.add_argument("--blockgroesse", help="Nutzdaten je 0x36 (MED7: bis 250, erprobt sind 128)")
+    p.add_argument("--abschluss-erzwingen", action="store_true",
+                   help="MED7: auch ohne Schreiben abschliessen (lesen, BIN ohne Abweichung): EEPROM 0x1E8 Bit 7 "
+                        "weg, 0x1EA +1")
     p.add_argument("--ohne-abschluss", action="store_true",
                    help="MED7: Abschluss-Schritt weglassen (EEPROM 0x1E8 bleibt 80, 0x1EA unveraendert)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.set_defaults(fn=cmd_obd)
 
     p = sub.add_parser("diag", help="Identifikation, Fehlerspeicher lesen/loeschen (K-Line)")
-    p.add_argument("aktion", choices=["ident", "fehler", "loeschen"])
+    p.add_argument("aktion", choices=["ident", "fehler", "loeschen", "eeprom"])
     p.add_argument("name")
     conn(p)
     p.add_argument("--ja", action="store_true", help="loeschen ohne Rueckfrage")
+    p.add_argument("--ohne-schatten", action="store_true",
+                   help="eeprom: zurueckgehaltene Seiten NICHT aus dem RAM-Schatten ergaenzen")
     p.set_defaults(fn=cmd_diag)
 
     p = sub.add_parser("boot")

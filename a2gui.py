@@ -363,6 +363,10 @@ class BinObdDialog(Dialog):
                                        variable=self.schreiben)
         self.r_aend.pack(anchor="w")
         self.r_alles.pack(anchor="w")
+        self.erzw = tk.BooleanVar(value=False)
+        self.c_erzw = ttk.Checkbutton(sf, text="auch abschliessen, wenn nichts geschrieben wurde (Bit 7 weg, "
+                                               "Programmierungen +1)", variable=self.erzw)
+        self.c_erzw.pack(anchor="w")
         xf = ttk.LabelFrame(b, text="Experte+", padding=6)
         xf.grid(row=6, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.chip = tk.BooleanVar(value=False)
@@ -390,7 +394,7 @@ class BinObdDialog(Dialog):
 
     def _chip(self):
         st = ["disabled"] if self.chip.get() else ["!disabled"]
-        for w in (self.r_geraet, self.r_aend, self.r_alles):
+        for w in (self.r_geraet, self.r_aend, self.r_alles, self.c_erzw):
             w.state(st)
         self.r_org.state(st if self.has_org else ["disabled"])
 
@@ -404,7 +408,8 @@ class BinObdDialog(Dialog):
         except (WerkstattError, ValueError) as e:
             self.msg.config(text=str(e))
             return
-        self.result = (d, self.ident.get(), self.pol.get(), trocken, self.schreiben.get(), self.chip.get())
+        self.result = (d, self.ident.get(), self.pol.get(), trocken, self.schreiben.get(), self.chip.get(),
+                       self.erzw.get() and self.schreiben.get() == "aenderungen" and not self.chip.get())
         self.destroy()
 
 
@@ -515,10 +520,13 @@ class App(tk.Tk):
         self.b_sgofile = ttk.Button(obd, text="SGO-Datei ...", command=self.obd_flash_file)
         self.pruefen = tk.BooleanVar(value=False)   # Kontroll-Lesen: weiterer Login, setzt Flag/Zaehler
         self.c_pruef = ttk.Checkbutton(obd, text="danach zuruecklesen", variable=self.pruefen)
+        self.erzw = tk.BooleanVar(value=False)      # MED7: nach dem Lesen abschliessen (Bit 7 weg, 0x1EA +1)
+        self.c_erzw = ttk.Checkbutton(obd, text="Lesen: Bit 7 loeschen", variable=self.erzw)
         self.modus = tk.StringVar(value="sicher")
         self.c_modus = ttk.Combobox(obd, textvariable=self.modus, values=["sicher", "schnell"],
                                     state="readonly", width=8)
-        for b in (self.b_read, self.b_dry, self.b_flash, self.b_sgofile, self.b_back, self.c_pruef, self.c_modus):
+        for b in (self.b_read, self.c_erzw, self.b_dry, self.b_flash, self.b_sgofile, self.b_back, self.c_pruef,
+                  self.c_modus):
             b.pack(side="left", padx=2)
         boot = ttk.LabelFrame(af, text="Bootmode (MED7)", padding=4)
         boot.pack(side="left", padx=8)
@@ -534,7 +542,8 @@ class App(tk.Tk):
         self.b_ident = ttk.Button(dg, text="Identifikation", command=lambda: self.diag("ident"))
         self.b_dtc = ttk.Button(dg, text="Fehlerspeicher lesen", command=lambda: self.diag("fehler"))
         self.b_clr = ttk.Button(dg, text="Fehlerspeicher loeschen ...", command=self.diag_clear)
-        for b in (self.b_ident, self.b_dtc, self.b_clr):
+        self.b_eep = ttk.Button(dg, text="EEPROM lesen", command=lambda: self.diag("eeprom"))
+        for b in (self.b_ident, self.b_dtc, self.b_clr, self.b_eep):
             b.pack(side="left", padx=2)
         ex = ttk.LabelFrame(af2, text="Experte (OBD)", padding=4)
         ex.pack(side="left", padx=8)
@@ -723,6 +732,8 @@ class App(tk.Tk):
         st(self.b_bread, boot_ok, None)
         for b in (self.b_ident, self.b_dtc, self.b_clr):
             st(b, g and hw, None)
+        st(self.b_eep, g and hw and p.key in ("med7", "me7"), None)
+        st(self.c_erzw, bool(g and p.abschluss_c5), None)
         st(self.b_binobd, bool(g and p.ident_bereich and p.obd_write and rw_ok), None)
         st(self.b_bwrite, boot_ok and len(sel) == 1 and rw_ok, None)
         st(self.b_bfile, boot_ok and rw_ok, None)
@@ -931,11 +942,14 @@ class App(tk.Tk):
     def obd_read(self):
         txt = ("Zuendung an, Motor aus.\nGelesen wird ueber den Bootloader (Programmier-Session, Login). "
                "Danach Zuendung aus/an.")
-        if self.g.profile.obd_read_via == "med7diag":
-            txt += ("\n\nMED7: RequestUpload setzt das Programmier-Flag im EEPROM (0x1E8). Der Flash-Inhalt "
-                    "bleibt unveraendert; zuruecksetzen im Bootmode (med7toolbox 't').")
+        erzw = bool(self.g.profile.abschluss_c5 and self.erzw.get())
+        if self.g.profile.abschluss_c5:
+            txt += ("\n\nMED7: der Login setzt EEPROM 0x1E8 Bit 7 (Flash-Inhalt bleibt unveraendert). "
+                    + ("Danach wird abgeschlossen: Bit 7 wird geloescht, 0x1EA (Programmierungen) zaehlt +1."
+                       if erzw else "Bit 7 bleibt bis zur naechsten Programmierung ('Lesen: Bit 7 loeschen' "
+                                    "schliesst danach ab)."))
         if messagebox.askyesno("Flash lesen", txt + "\n\nStarten?", parent=self):
-            self.run(["obd", "lesen", self.g.name] + self.conn_args())
+            self.run(["obd", "lesen", self.g.name] + (["--abschluss-erzwingen"] if erzw else []) + self.conn_args())
 
     # Pruefsummen / Bootbereich: Rueckfragen im Fenster, a2tool bekommt dann die Flags
     def write_gates(self, img):
@@ -1004,9 +1018,10 @@ class App(tk.Tk):
         r = BinObdDialog(self, self.g).run()
         if not r:
             return
-        path, ident, pol, trocken, schreiben, chip = r
+        path, ident, pol, trocken, schreiben, chip, erzw = r
         args = ["obd", "flashen", self.g.name, "--bin", path, "--ident", ident, "--pruefsumme", pol,
-                "--modus", self.modus.get(), "--schreiben", schreiben] + (["--chiperase"] if chip else [])
+                "--modus", self.modus.get(), "--schreiben", schreiben] + (["--chiperase"] if chip else []) \
+            + (["--abschluss-erzwingen"] if erzw else [])
         if trocken:
             self.run(args + ["--trocken"])
             return
