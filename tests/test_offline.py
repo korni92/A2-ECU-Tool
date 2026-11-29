@@ -572,3 +572,39 @@ class TestAusgabeZeilen(unittest.TestCase):
         r = zeilen_zerlegen(b"\r" + b"\nvier", ende=True)       # \r\n ueber zwei Lesevorgaenge
         self.assertEqual(r, [("line", b""), ("line", b"vier"), ("rest", b"")])
         self.assertEqual(zeilen_zerlegen(b"ende\r", ende=True), [("cr", b"ende"), ("rest", b"")])
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "nur Linux")
+class TestKLineLinux(unittest.TestCase):
+    def test_baudrate_ueber_tcsets2(self):
+        """Lehnt pyserial 10400 Baud ab (termios EINVAL, neuere glibc), wird per TCSETS2 gesetzt."""
+        import array
+        import fcntl
+        import pty
+        import termios
+        try:
+            import serial.serialposix as sp
+        except ImportError:
+            self.skipTest("pyserial fehlt")
+        import med7diag as d
+        from a2ecu import kline
+        m, s = pty.openpty()
+        alt = d.KLine.__init__
+
+        def kaputt(self, port, baud=10400, trace=None):
+            raise termios.error(22, "Invalid argument")
+        d.KLine.__init__ = kaputt
+        try:
+            link = kline.KLineLinux(os.ttyname(s))
+        finally:
+            d.KLine.__init__ = alt
+        try:
+            buf = array.array("i", [0] * 64)
+            fcntl.ioctl(link.ser.fd, sp.TCGETS2, buf)
+            self.assertTrue(buf[2] & sp.BOTHER)
+            self.assertEqual((buf[9], buf[10]), (10400, 10400))
+            os.write(m, b"\x55")
+            self.assertEqual(link.read_byte(0.5), 0x55)
+        finally:
+            link.close()
+            os.close(m)

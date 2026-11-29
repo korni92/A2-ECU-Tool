@@ -1376,7 +1376,7 @@ def main(argv=None):
         fail(f"Schnittstelle: {e}")
         return 1
     except Exception as e:  # LinkError/NegativeResponse aus med7diag u.a.
-        if type(e).__module__ == "med7diag":
+        if type(e).__module__ in ("med7diag", "termios", "serial.serialutil"):
             fail(f"K-Line: {e}")
             return 1
         raise
