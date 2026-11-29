@@ -74,6 +74,11 @@ Nach dem Patch meldet `stand neu` die 4MV-ROM-Prüfsumme (0x7FFE8/0x7FFEA) als f
 
 ### MED7 (A2 BAD), Bootmode
 
+**Bootmode starten:** Steuergerät stromlos, Pin 24 des Flash über 1 kΩ auf Masse brücken, Strom einschalten
+und die Brücke halten, bis der Bootmode läuft (erste Bootmode-Aktion verbunden). Danach kann die Brücke weg;
+mehrere Bootmode-Aktionen (Flash lesen, EEPROM lesen/schreiben, Flash schreiben) gehen nacheinander, bis
+das Steuergerät neu startet. Ein Bauteil muss dafür nicht entfernt werden.
+
 ```
 a2tool geraet anlegen bad_test --profil med7
 a2tool boot lesen bad_test --port /dev/ttyUSB0          # oder: a2tool obd lesen bad_test --port ... (med7diag)
@@ -91,6 +96,17 @@ dabei +1, obwohl nichts programmiert wurde. `--via23` liest weiter über med7dia
 `--trocken` liest gegen die Simulation.
 Schreiben über OBD ist gesperrt, nur Bootmode. Beim Schreiben im Bootmode bekommt ME7BootTool keine automatischen
 Eingaben: jede Rückfrage (unbekannte Chip-ID, Dateigröße) führt zum Abbruch, bevor gelöscht wird.
+**EEPROM im Bootmode** (95040 über SSC, Chip-Select Port4/Pin7 wie im med7toolbox):
+```
+a2tool boot eeprom-lesen bad_test --port /dev/ttyUSB0
+a2tool boot eeprom-schreiben bad_test --flags 0x00 [--logins 6] [--programmierungen 4] --port /dev/ttyUSB0
+a2tool boot eeprom-schreiben bad_test --datei sicherung.bin --port /dev/ttyUSB0
+```
+Vor dem Schreiben wird das EEPROM immer gelesen und als Original abgelegt (Sicherung), danach zurückgelesen
+und byteweise verglichen. Der Flash-Status (0x1E8 Flags, 0x1E9 Logins, 0x1EA Programmierungen) steht doppelt
+(Seite 30 und 31); beide Kopien und ihre Seiten-Prüfsummen werden gesetzt. Bestätigungswort `EEPROM`.
+GUI: Bereich „Bootmode“, „EEPROM lesen“ / „EEPROM schreiben ...“.
+
 Prüfsummen über `me7checksum.py` (nur Multipoint-Block); ME7Sum ist optional und wird, falls vorhanden, nur bei
 `a2tool pruefsumme pruefen` als zweite Meinung gefragt.
 

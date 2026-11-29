@@ -475,3 +475,58 @@ class TestEchteDateien(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestEepromBoot(unittest.TestCase):
+    def test_status_beide_kopien(self):
+        from a2ecu import eeprom
+        img = bytearray(512)
+        img[0x1E8:0x1EB] = b"\x80\x07\x01"
+        img[0x1F8:0x1FB] = b"\x80\x07\x01"
+        neu, diff = eeprom.setze_status(bytes(img), flags=0, prog=4)
+        self.assertEqual(eeprom.status(neu), (0, 7, 4))
+        self.assertEqual(eeprom.status(neu, 31), (0, 7, 4))
+        self.assertTrue(eeprom.kopien_gleich(neu))
+        okp, bad = eeprom.pruefe(neu)
+        self.assertIn(30, okp)
+        self.assertIn(31, okp)
+        self.assertTrue(all(i >= 0x1E0 for i, _, _ in diff))
+
+    def test_boot_eeprom_schreiben_mit_sicherung(self):
+        import io
+        import contextlib
+        import a2tool
+        from a2ecu import boot, eeprom
+        start, _ = eeprom.setze_status(bytes(512), flags=0x80, logins=7, prog=1)
+        chip = {"d": start}
+        calls = []
+
+        def rd(port, tool, baud, cs, size, out):
+            calls.append("lesen")
+            with open(out, "wb") as f:
+                f.write(chip["d"])
+            return True, 0
+
+        def wr(port, tool, baud, cs, path, log=print):
+            calls.append("schreiben")
+            with open(path, "rb") as f:
+                chip["d"] = f.read()
+            return True, ""
+        alt = (boot.read_eeprom, boot.write_eeprom, boot.find_tool)
+        boot.read_eeprom, boot.write_eeprom, boot.find_tool = rd, wr, (lambda t: "x")
+        stdin = sys.stdin
+        try:
+            with tempfile.TemporaryDirectory() as root:
+                a2tool.ROOT = root
+                werkstatt.Geraet.anlegen(root, "t", "med7")
+                sys.stdin = io.StringIO("EEPROM\n")
+                with contextlib.redirect_stdout(io.StringIO()):
+                    rc = a2tool.main(["boot", "eeprom-schreiben", "t", "--port", "p", "--flags", "0",
+                                      "--programmierungen", "4"])
+        finally:
+            boot.read_eeprom, boot.write_eeprom, boot.find_tool = alt
+            sys.stdin = stdin
+        self.assertEqual(rc, 0)
+        self.assertEqual(calls, ["lesen", "schreiben", "lesen"])      # Sicherung, Schreiben, Rueckleseprobe
+        self.assertEqual(eeprom.status(chip["d"]), (0, 7, 4))
+        self.assertEqual(eeprom.status(chip["d"], 31), (0, 7, 4))

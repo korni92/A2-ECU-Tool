@@ -413,6 +413,73 @@ class BinObdDialog(Dialog):
         self.destroy()
 
 
+BOOT_HINWEIS = ("Bootmode starten: Steuergeraet stromlos, Pin 24 des Flash ueber 1 kOhm auf Masse bruecken, "
+                "Strom einschalten und die Bruecke halten, bis der Bootmode laeuft. Danach kann die Bruecke weg; "
+                "mehrere Bootmode-Aktionen nacheinander gehen bis zum naechsten Neustart.")
+
+
+class EepromBootDialog(Dialog):
+    """EEPROM im Bootmode schreiben: Flash-Status im gelesenen EEPROM aendern oder komplette Datei."""
+
+    def __init__(self, master, geraet: Geraet):
+        super().__init__(master, f"EEPROM im Bootmode schreiben - {geraet.name}")
+        b = self.body
+        self.art = tk.StringVar(value="status")
+        ttk.Radiobutton(b, text="Flash-Status aendern (EEPROM wird vorher gelesen, nur diese Werte aendern sich, "
+                                "beide Kopien Seite 30/31 und Seiten-Pruefsummen werden nachgezogen)",
+                        value="status", variable=self.art).grid(row=0, column=0, columnspan=3, sticky="w")
+        self.flags, self.logins, self.prog = tk.StringVar(value="0x00"), tk.StringVar(), tk.StringVar()
+        for i, (t, v) in enumerate((("0x1E8 Flags (0x00 = sauber, leer = unveraendert)", self.flags),
+                                    ("0x1E9 Logins im Bootloader (leer = unveraendert)", self.logins),
+                                    ("0x1EA abgeschlossene Programmierungen (leer = unveraendert)", self.prog)), 1):
+            ttk.Label(b, text=t).grid(row=i, column=0, sticky="w", padx=(20, 6))
+            ttk.Entry(b, textvariable=v, width=8).grid(row=i, column=1, sticky="w")
+        ttk.Radiobutton(b, text="komplette EEPROM-Datei (512 Byte) schreiben, z.B. eine Sicherung",
+                        value="datei", variable=self.art).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.datei = tk.StringVar()
+        ttk.Entry(b, textvariable=self.datei, width=50).grid(row=5, column=0, sticky="we", padx=(20, 6))
+        ttk.Button(b, text="...", width=3, command=lambda: (self.datei.set(filedialog.askopenfilename(
+            parent=self, title="EEPROM-Datei", filetypes=[("EEPROM", "*.bin *.BIN"), ("alle", "*")]) or self.datei.get()),
+            self.art.set("datei"))).grid(row=5, column=1, sticky="w")
+        ttk.Label(b, text="Vor dem Schreiben wird das aktuelle EEPROM gelesen und gesichert, danach zurueckgelesen "
+                          "und verglichen.", wraplength=560, justify="left").grid(row=6, column=0, columnspan=3,
+                                                                               sticky="w", pady=(8, 0))
+        self.msg = ttk.Label(b, text="", foreground="red")
+        self.msg.grid(row=7, column=0, columnspan=3, sticky="w")
+        b.columnconfigure(0, weight=1)
+        self.buttons("Weiter ...")
+
+    def on_ok(self):
+        if self.art.get() == "datei":
+            d = self.datei.get().strip()
+            if not os.path.isfile(d) or os.path.getsize(d) != 512:
+                self.msg.config(text="EEPROM-Datei mit 512 Byte waehlen")
+                return
+            self.result = (["--datei", d], f"Das EEPROM wird mit {os.path.basename(d)} ueberschrieben.")
+        else:
+            args, txt = [], []
+            for opt, v, name in (("--flags", self.flags, "Flags"), ("--logins", self.logins, "Logins"),
+                                 ("--programmierungen", self.prog, "Programmierungen")):
+                t = v.get().strip()
+                if not t:
+                    continue
+                try:
+                    n = int(t, 0)
+                except ValueError:
+                    self.msg.config(text=f"{name}: Zahl erwartet (z.B. 0x00 oder 5)")
+                    return
+                if not 0 <= n <= 255:
+                    self.msg.config(text=f"{name}: 0..255")
+                    return
+                args += [opt, str(n)]
+                txt.append(f"{name} = {n} (0x{n:02X})")
+            if not args:
+                self.msg.config(text="Mindestens einen Wert angeben")
+                return
+            self.result = (args, "Flash-Status im EEPROM setzen: " + ", ".join(txt) + ".")
+        self.destroy()
+
+
 class ConfirmWordDialog(Dialog):
     def __init__(self, master, title, text, word):
         super().__init__(master, title)
@@ -533,7 +600,9 @@ class App(tk.Tk):
         self.b_bread = ttk.Button(boot, text="Flash lesen", command=self.boot_read)
         self.b_bwrite = ttk.Button(boot, text="Stand schreiben ...", command=self.boot_write)
         self.b_bfile = ttk.Button(boot, text="BIN-Datei ...", command=self.boot_write_file)
-        for b in (self.b_bread, self.b_bwrite, self.b_bfile):
+        self.b_beread = ttk.Button(boot, text="EEPROM lesen", command=self.boot_eeprom_read)
+        self.b_bewrite = ttk.Button(boot, text="EEPROM schreiben ...", command=self.boot_eeprom_write)
+        for b in (self.b_bread, self.b_bwrite, self.b_bfile, self.b_beread, self.b_bewrite):
             b.pack(side="left", padx=2)
         af2 = ttk.Frame(self, padding=(6, 4, 6, 0))
         af2.pack(fill="x")
@@ -730,6 +799,8 @@ class App(tk.Tk):
             reasons.append("Flashen gesperrt: kein Original-Flash als Rueckweg")
         boot_ok = bool(g and p.bootmode and hw and self.env_ok("ME7BootTool"))
         st(self.b_bread, boot_ok, None)
+        st(self.b_beread, boot_ok and bool(p.boot_eeprom_cs), None)
+        st(self.b_bewrite, boot_ok and bool(p.boot_eeprom_cs), None)
         for b in (self.b_ident, self.b_dtc, self.b_clr):
             st(b, g and hw, None)
         st(self.b_eep, g and hw and p.key in ("med7", "me7"), None)
@@ -1100,8 +1171,21 @@ class App(tk.Tk):
             self.run(args + self.conn_args(), stdin_text="FLASHEN\n")
 
     def boot_read(self):
-        if messagebox.askyesno("Bootmode", "Steuergeraet im Bootmode eingeschaltet, Widerstand entfernt?", parent=self):
+        if messagebox.askyesno("Bootmode", BOOT_HINWEIS + "\n\nBootmode aktiv?", parent=self):
             self.run(["boot", "lesen", self.g.name, "--port", self.port.get()])
+
+    def boot_eeprom_read(self):
+        if messagebox.askyesno("Bootmode: EEPROM lesen", BOOT_HINWEIS + "\n\nBootmode aktiv?", parent=self):
+            self.run(["boot", "eeprom-lesen", self.g.name, "--port", self.port.get()])
+
+    def boot_eeprom_write(self):
+        r = EepromBootDialog(self, self.g).run()
+        if not r:
+            return
+        args, text = r
+        if ConfirmWordDialog(self, "Bootmode: EEPROM schreiben", BOOT_HINWEIS + "\n\n" + text, "EEPROM").run():
+            self.run(["boot", "eeprom-schreiben", self.g.name] + args + ["--port", self.port.get()],
+                     stdin_text="EEPROM\n")
 
     def boot_write(self):
         s = self.selected()[0]
