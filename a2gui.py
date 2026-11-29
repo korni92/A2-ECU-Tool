@@ -1,0 +1,756 @@
+#!/usr/bin/env python3
+"""
+a2gui - grafische Oberflaeche fuer a2tool (Tkinter, keine weiteren Pakete).
+
+Die Oberflaeche prueft Eingaben, bevor etwas passiert, zeigt fehlende Programme an
+und fuehrt jede Aktion ueber a2tool.py aus. Die Ausgabe erscheint unten im Fenster,
+die Protokolle liegen wie gewohnt in der Werkstatt.
+
+Start:  python3 a2gui.py            (Werkstatt: ./werkstatt oder A2ECU_WERKSTATT)
+"""
+import os
+import queue
+import re
+import subprocess
+import sys
+import threading
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+
+from a2ecu import profiles, umgebung  # noqa: E402
+from a2ecu.werkstatt import Geraet, WerkstattError  # noqa: E402
+
+A2TOOL = os.path.join(HERE, "a2tool.py")
+ROOT = os.environ.get("A2ECU_WERKSTATT", os.path.join(os.getcwd(), "werkstatt"))
+NAME_RE = re.compile(r"[A-Za-z0-9_.-]+")
+HEX_RE = re.compile(r"(0x)?[0-9A-Fa-f]+")
+
+
+# =============================================================================== Eingabepruefung
+
+def parse_int(text):
+    t = text.strip()
+    if not t:
+        raise ValueError("leer")
+    if not re.fullmatch(r"0x[0-9A-Fa-f]+|\d+", t):
+        raise ValueError(f"'{t}' ist keine Zahl (hex mit 0x, z.B. 0x57EB5)")
+    return int(t, 0)
+
+
+def parse_bytes(text):
+    parts = [p for p in re.split(r"[\s,]+", text.strip()) if p]
+    if not parts:
+        raise ValueError("keine Werte")
+    out = []
+    for p in parts:
+        if not HEX_RE.fullmatch(p):
+            raise ValueError(f"'{p}' ist kein Hex-Byte")
+        v = int(p, 16)
+        if v > 0xFF:
+            raise ValueError(f"'{p}' ist groesser als ein Byte")
+        out.append(v)
+    return out
+
+
+def check_range(profile, adr, n):
+    """Gibt (offset, fehlertext|None) zurueck - wie werkstatt._check_patch."""
+    base = profile.image_base
+    off = adr - base if adr >= base else adr
+    if off < 0 or off + n > profile.image_size:
+        return off, f"ausserhalb des Images (0x{base:06X}-0x{base + profile.image_size - 1:06X})"
+    ps, pe = profile.protected[0] - base, profile.protected[1] - base
+    if not (off + n - 1 < ps or off > pe):
+        return off, f"im geschuetzten Bootbereich 0x{profile.protected[0]:06X}-0x{profile.protected[1]:06X}"
+    return off, None
+
+
+# =============================================================================== Hilfsfenster
+
+class Dialog(tk.Toplevel):
+    def __init__(self, master, title):
+        super().__init__(master)
+        self.title(title)
+        self.transient(master)
+        self.resizable(True, False)
+        self.result = None
+        self.body = ttk.Frame(self, padding=10)
+        self.body.pack(fill="both", expand=True)
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def buttons(self, ok_text="OK"):
+        f = ttk.Frame(self, padding=(10, 0, 10, 10))
+        f.pack(fill="x")
+        self.ok_btn = ttk.Button(f, text=ok_text, command=self.on_ok)
+        self.ok_btn.pack(side="right")
+        ttk.Button(f, text="Abbrechen", command=self.destroy).pack(side="right", padx=6)
+
+    def run(self):
+        self.grab_set()
+        self.wait_window()
+        return self.result
+
+
+class NewDeviceDialog(Dialog):
+    def __init__(self, master):
+        super().__init__(master, "Neues Steuergeraet")
+        b = self.body
+        ttk.Label(b, text="Name (Ordner):").grid(row=0, column=0, sticky="w")
+        self.name = tk.StringVar()
+        ttk.Entry(b, textvariable=self.name, width=30).grid(row=0, column=1, sticky="we")
+        ttk.Label(b, text="Profil:").grid(row=1, column=0, sticky="w")
+        self.profil = tk.StringVar(value="4mv")
+        ttk.Combobox(b, textvariable=self.profil, values=list(profiles.PROFILES), state="readonly",
+                     width=10).grid(row=1, column=1, sticky="w")
+        self.ptext = ttk.Label(b, text="", foreground="gray")
+        self.ptext.grid(row=2, column=0, columnspan=2, sticky="w")
+        ttk.Label(b, text="Notiz:").grid(row=3, column=0, sticky="w")
+        self.notiz = tk.StringVar()
+        ttk.Entry(b, textvariable=self.notiz, width=40).grid(row=3, column=1, sticky="we")
+        self.msg = ttk.Label(b, text="", foreground="red")
+        self.msg.grid(row=4, column=0, columnspan=2, sticky="w")
+        b.columnconfigure(1, weight=1)
+        self.buttons("Anlegen")
+        for v in (self.name, self.profil):
+            v.trace_add("write", lambda *a: self.validate())
+        self.validate()
+
+    def validate(self):
+        p = profiles.PROFILES.get(self.profil.get())
+        self.ptext.config(text=f"{p.title} - {p.hw_hint}" if p else "")
+        n = self.name.get()
+        err = ""
+        if not n:
+            err = "Name fehlt"
+        elif not NAME_RE.fullmatch(n):
+            err = "Name nur aus Buchstaben, Ziffern, _ . -"
+        elif os.path.exists(os.path.join(ROOT, n, "geraet.json")):
+            err = "Geraet existiert bereits"
+        self.msg.config(text=err)
+        self.ok_btn.state(["disabled"] if err else ["!disabled"])
+
+    def on_ok(self):
+        self.result = (self.name.get(), self.profil.get(), self.notiz.get())
+        self.destroy()
+
+
+class NewStandDialog(Dialog):
+    def __init__(self, master, geraet: Geraet):
+        super().__init__(master, f"Neuer Versuchsstand - {geraet.name}")
+        self.g = geraet
+        self.p = geraet.profile
+        b = self.body
+        ttk.Label(b, text="Name:").grid(row=0, column=0, sticky="w")
+        self.name = tk.StringVar()
+        ttk.Entry(b, textvariable=self.name, width=30).grid(row=0, column=1, sticky="w")
+        ttk.Label(b, text="Basis:").grid(row=1, column=0, sticky="w")
+        bases = [f"{o['id']}  ({o['art']}, {o['datei']})" for o in geraet.flash_originale()]
+        bases += [f"{s['id']}  ({s['name']})" for s in geraet.staende()]
+        self.basis = tk.StringVar(value=bases[0] if bases else "")
+        ttk.Combobox(b, textvariable=self.basis, values=bases, state="readonly", width=50).grid(
+            row=1, column=1, columnspan=3, sticky="we")
+
+        pf = ttk.LabelFrame(b, text="Aenderungen: Adresse und Bytes (hex)", padding=6)
+        pf.grid(row=2, column=0, columnspan=4, sticky="we", pady=6)
+        self.prows = []
+        self.pframe = pf
+        ttk.Button(pf, text="+ Aenderung", command=self.add_patch).grid(row=99, column=0, sticky="w", pady=(4, 0))
+
+        uf = ttk.LabelFrame(b, text="Bereich aus anderem Image/SGO uebernehmen", padding=6)
+        uf.grid(row=3, column=0, columnspan=4, sticky="we")
+        self.urows = []
+        self.uframe = uf
+        ttk.Button(uf, text="+ Uebernahme", command=self.add_ueb).grid(row=99, column=0, sticky="w", pady=(4, 0))
+
+        ttk.Label(b, text="Notiz:").grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self.notiz = tk.StringVar()
+        ttk.Entry(b, textvariable=self.notiz, width=60).grid(row=4, column=1, columnspan=3, sticky="we", pady=(6, 0))
+        self.ohne = tk.BooleanVar()
+        self.me7ok = tk.BooleanVar()
+        cs = ttk.Frame(b)
+        cs.grid(row=5, column=0, columnspan=4, sticky="w")
+        if self.p.rom_checksum == "4mv":
+            ttk.Label(cs, text="4MV-ROM-Pruefsumme wird automatisch korrigiert.", foreground="gray").pack(side="left")
+        else:
+            ttk.Checkbutton(cs, text="mit ME7Sum korrigiert (bestaetigt)", variable=self.me7ok,
+                            command=self.validate).pack(side="left")
+            ttk.Checkbutton(cs, text="ohne Pruefsummenkorrektur", variable=self.ohne,
+                            command=self.validate).pack(side="left", padx=10)
+        self.msg = ttk.Label(b, text="", foreground="red", wraplength=560, justify="left")
+        self.msg.grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        b.columnconfigure(1, weight=1)
+        self.buttons("Stand anlegen")
+        self.name.trace_add("write", lambda *a: self.validate())
+        self.validate()
+
+    def add_patch(self):
+        r = len(self.prows)
+        adr, val, info = tk.StringVar(), tk.StringVar(), ttk.Label(self.pframe, text="", foreground="gray")
+        e1 = ttk.Entry(self.pframe, textvariable=adr, width=12)
+        e2 = ttk.Entry(self.pframe, textvariable=val, width=28)
+        e1.grid(row=r, column=0, padx=2)
+        e2.grid(row=r, column=1, padx=2)
+        info.grid(row=r, column=2, sticky="w")
+        row = {"adr": adr, "val": val, "info": info, "w": [e1, e2, info]}
+        x = ttk.Button(self.pframe, text="x", width=2, command=lambda: self.remove(self.prows, row))
+        x.grid(row=r, column=3)
+        row["w"].append(x)
+        self.prows.append(row)
+        for v in (adr, val):
+            v.trace_add("write", lambda *a: self.validate())
+        e1.focus_set()
+        self.validate()
+
+    def add_ueb(self):
+        r = len(self.urows)
+        f, a, e, info = tk.StringVar(), tk.StringVar(), tk.StringVar(), ttk.Label(self.uframe, text="", foreground="gray")
+        ent = ttk.Entry(self.uframe, textvariable=f, width=30)
+        ent.grid(row=r, column=0, padx=2)
+        pick = ttk.Button(self.uframe, text="...", width=3,
+                          command=lambda: f.set(filedialog.askopenfilename(parent=self, title="Quelle (BIN/SGO)") or f.get()))
+        pick.grid(row=r, column=1)
+        ea = ttk.Entry(self.uframe, textvariable=a, width=10)
+        ee = ttk.Entry(self.uframe, textvariable=e, width=10)
+        ea.grid(row=r, column=2, padx=2)
+        ee.grid(row=r, column=3, padx=2)
+        info.grid(row=r, column=4, sticky="w")
+        row = {"file": f, "von": a, "bis": e, "info": info, "w": [ent, pick, ea, ee, info]}
+        x = ttk.Button(self.uframe, text="x", width=2, command=lambda: self.remove(self.urows, row))
+        x.grid(row=r, column=5)
+        row["w"].append(x)
+        self.urows.append(row)
+        for v in (f, a, e):
+            v.trace_add("write", lambda *a_: self.validate())
+        self.validate()
+
+    def remove(self, rows, row):
+        for w in row["w"]:
+            w.destroy()
+        rows.remove(row)
+        self.validate()
+
+    def validate(self):
+        errs = []
+        n = self.name.get()
+        if not n:
+            errs.append("Name fehlt")
+        elif not NAME_RE.fullmatch(n):
+            errs.append("Name nur aus Buchstaben, Ziffern, _ . -")
+        elif any(s["name"] == n for s in self.g.staende()):
+            errs.append(f"Stand '{n}' existiert schon")
+        if not self.basis.get():
+            errs.append("keine Basis (erst ein Flash-Original importieren)")
+        used = []
+        for i, r in enumerate(self.prows, 1):
+            try:
+                adr = parse_int(r["adr"].get())
+                vals = parse_bytes(r["val"].get())
+                off, e = check_range(self.p, adr, len(vals))
+                if e:
+                    raise ValueError(e)
+                for a0, n0 in used:
+                    if off < a0 + n0 and a0 < off + len(vals):
+                        raise ValueError("ueberschneidet eine andere Aenderung")
+                used.append((off, len(vals)))
+                r["info"].config(text=f"0x{self.p.image_base + off:06X}: {len(vals)} Byte", foreground="gray")
+            except ValueError as ex:
+                r["info"].config(text=str(ex), foreground="red")
+                errs.append(f"Aenderung {i}: {ex}")
+        for i, r in enumerate(self.urows, 1):
+            try:
+                if not os.path.isfile(r["file"].get()):
+                    raise ValueError("Quelldatei fehlt")
+                a, e = parse_int(r["von"].get()), parse_int(r["bis"].get())
+                if e < a:
+                    raise ValueError("Ende vor Anfang")
+                _, er = check_range(self.p, a, e - a + 1)
+                if er:
+                    raise ValueError(er)
+                r["info"].config(text=f"{e - a + 1} Byte", foreground="gray")
+            except ValueError as ex:
+                r["info"].config(text=str(ex), foreground="red")
+                errs.append(f"Uebernahme {i}: {ex}")
+        changed = bool(self.prows or self.urows)
+        if self.p.rom_checksum == "me7sum" and changed and not (self.ohne.get() or self.me7ok.get()):
+            errs.append("MED7: Pruefsummen mit ME7Sum korrigieren und bestaetigen oder 'ohne Korrektur' waehlen")
+        self.msg.config(text="\n".join(errs))
+        self.ok_btn.state(["disabled"] if errs else ["!disabled"])
+
+    def on_ok(self):
+        args = ["stand", "neu", self.g.name, self.name.get(), "--basis", self.basis.get().split()[0]]
+        for r in self.prows:
+            vals = parse_bytes(r["val"].get())
+            args += ["--patch", f"0x{parse_int(r['adr'].get()):X}=" + ",".join(f"0x{v:02X}" for v in vals)]
+        for r in self.urows:
+            args += ["--uebernahme", f"{r['file'].get()}:0x{parse_int(r['von'].get()):X}-0x{parse_int(r['bis'].get()):X}"]
+        if self.notiz.get():
+            args += ["--notiz", self.notiz.get()]
+        if self.ohne.get():
+            args.append("--ohne-pruefsumme")
+        if self.me7ok.get():
+            args.append("--me7sum-ok")
+        self.result = args
+        self.destroy()
+
+
+class ConfirmWordDialog(Dialog):
+    def __init__(self, master, title, text, word):
+        super().__init__(master, title)
+        self.word = word
+        ttk.Label(self.body, text=text, justify="left", wraplength=520).pack(anchor="w")
+        ttk.Label(self.body, text=f"\nZum Fortfahren '{word}' eintippen:").pack(anchor="w")
+        self.v = tk.StringVar()
+        e = ttk.Entry(self.body, textvariable=self.v, width=20)
+        e.pack(anchor="w")
+        e.focus_set()
+        self.buttons("Starten")
+        self.ok_btn.state(["disabled"])
+        self.v.trace_add("write", lambda *a: self.ok_btn.state(["!disabled"] if self.v.get() == word else ["disabled"]))
+
+    def on_ok(self):
+        self.result = self.v.get() == self.word
+        self.destroy()
+
+
+class EnvDialog(Dialog):
+    def __init__(self, master, pkt):
+        super().__init__(master, "Umgebung")
+        tv = ttk.Treeview(self.body, columns=("status", "text", "wofuer", "abhilfe"), show="tree headings", height=12)
+        for c, t, w in (("#0", "Punkt", 150), ("status", "Status", 60), ("text", "Befund", 260),
+                        ("wofuer", "gebraucht fuer", 200), ("abhilfe", "Abhilfe", 320)):
+            tv.heading(c, text=t)
+            tv.column(c, width=w, anchor="w")
+        tv.tag_configure("fehlt", foreground="red")
+        tv.tag_configure("warn", foreground="#b36b00")
+        tv.tag_configure("ok", foreground="green")
+        for p in pkt:
+            tv.insert("", "end", text=p.name, values=(p.status, p.text, p.wofuer, "" if p.status == "ok" else p.abhilfe),
+                      tags=(p.status,))
+        tv.pack(fill="both", expand=True)
+        self.resizable(True, True)
+        self.geometry("1150x340")
+        f = ttk.Frame(self, padding=(10, 0, 10, 10))
+        f.pack(fill="x")
+        ttk.Button(f, text="Schliessen", command=self.destroy).pack(side="right")
+
+
+# =============================================================================== Hauptfenster
+
+class App(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title("A2 ECU Tool")
+        self.geometry("1100x760")
+        self.proc = None
+        self.q = queue.Queue()
+        self.g = None
+        self.env = []
+        self._build()
+        self.refresh_env()
+        self.refresh_devices()
+        self.after(100, self._pump)
+
+    # ------------------------------------------------------------------ Aufbau
+    def _build(self):
+        top = ttk.Frame(self, padding=(6, 6, 6, 0))
+        top.pack(fill="x")
+        ttk.Label(top, text="Steuergeraet:").pack(side="left")
+        self.dev = tk.StringVar()
+        self.dev_cb = ttk.Combobox(top, textvariable=self.dev, state="readonly", width=22)
+        self.dev_cb.pack(side="left", padx=4)
+        self.dev_cb.bind("<<ComboboxSelected>>", lambda e: self.load_device())
+        ttk.Button(top, text="Neu ...", command=self.new_device).pack(side="left")
+        self.env_btn = ttk.Button(top, text="Umgebung", command=lambda: EnvDialog(self, self.env))
+        self.env_btn.pack(side="right")
+        self.env_lbl = ttk.Label(top, text="")
+        self.env_lbl.pack(side="right", padx=6)
+
+        top2 = ttk.Frame(self, padding=(6, 4, 6, 0))
+        top2.pack(fill="x")
+        ttk.Label(top2, text="Port:").pack(side="left")
+        self.port = tk.StringVar()
+        self.port_cb = ttk.Combobox(top2, textvariable=self.port, width=30)
+        self.port_cb.pack(side="left", padx=4)
+        self.port.trace_add("write", lambda *a: self.update_buttons())
+        ttk.Button(top2, text="Ports/Umgebung neu pruefen", command=self.refresh_env).pack(side="left")
+        self.addr = tk.BooleanVar()
+        ttk.Checkbutton(top2, text="KWP-Header mit Adressen (0x10/0xF1)", variable=self.addr).pack(side="left", padx=10)
+        self.verbose = tk.BooleanVar()
+        ttk.Checkbutton(top2, text="jedes Byte protokollieren (-v)", variable=self.verbose).pack(side="left")
+
+        info = ttk.Frame(self, padding=(6, 0))
+        info.pack(fill="x")
+        self.dev_info = ttk.Label(info, text="", foreground="gray", wraplength=1060, justify="left")
+        self.dev_info.pack(anchor="w")
+        self.rw_info = ttk.Label(info, text="")
+        self.rw_info.pack(anchor="w")
+        self.ecu_info = ttk.Label(info, text="")
+        self.ecu_info.pack(anchor="w")
+        self.reason = ttk.Label(info, text="", foreground="#b36b00", wraplength=1060, justify="left")
+        self.reason.pack(anchor="w")
+
+        af = ttk.Frame(self, padding=(6, 4, 6, 0))
+        af.pack(fill="x")
+        obd = ttk.LabelFrame(af, text="OBD / K-Line", padding=4)
+        obd.pack(side="left")
+        self.b_read = ttk.Button(obd, text="Flash lesen", command=self.obd_read)
+        self.b_dry = ttk.Button(obd, text="Trockenlauf", command=lambda: self.obd_flash(dry=True))
+        self.b_flash = ttk.Button(obd, text="Stand flashen ...", command=self.obd_flash)
+        self.b_back = ttk.Button(obd, text="Original zurueck ...", command=self.obd_back)
+        self.pruefen = tk.BooleanVar(value=True)
+        self.c_pruef = ttk.Checkbutton(obd, text="danach zuruecklesen", variable=self.pruefen)
+        for b in (self.b_read, self.b_dry, self.b_flash, self.b_back, self.c_pruef):
+            b.pack(side="left", padx=2)
+        boot = ttk.LabelFrame(af, text="Bootmode (MED7)", padding=4)
+        boot.pack(side="left", padx=8)
+        self.b_bread = ttk.Button(boot, text="Flash lesen", command=self.boot_read)
+        self.b_bwrite = ttk.Button(boot, text="Stand schreiben ...", command=self.boot_write)
+        self.b_bread.pack(side="left", padx=2)
+        self.b_bwrite.pack(side="left", padx=2)
+
+        pw = ttk.PanedWindow(self, orient="vertical")
+        pw.pack(fill="both", expand=True, padx=6, pady=6)
+        upper = ttk.Frame(pw)
+        pw.add(upper, weight=3)
+
+        of = ttk.LabelFrame(upper, text="Originale (schreibgeschuetzt)", padding=4)
+        of.pack(fill="x")
+        self.orig = ttk.Treeview(of, columns=("art", "groesse", "sha", "datei"), show="headings", height=3)
+        for c, t, w in (("art", "Art", 110), ("groesse", "Byte", 80), ("sha", "SHA-256", 140), ("datei", "Datei", 520)):
+            self.orig.heading(c, text=t)
+            self.orig.column(c, width=w, anchor="w")
+        self.orig.pack(side="left", fill="x", expand=True)
+        ob = ttk.Frame(of)
+        ob.pack(side="left", fill="y", padx=4)
+        self.b_import = ttk.Button(ob, text="Importieren ...", command=self.do_import)
+        self.b_import.pack(fill="x")
+
+        sf = ttk.LabelFrame(upper, text="Versuchsstaende", padding=4)
+        sf.pack(fill="both", expand=True, pady=(6, 0))
+        self.stv = ttk.Treeview(sf, columns=("name", "basis", "aend", "pruef", "sgo", "flash", "notiz"),
+                                show="headings", height=6, selectmode="extended")
+        for c, t, w in (("name", "Name", 140), ("basis", "Basis", 50), ("aend", "Aend.", 50), ("pruef", "Pruefsumme", 160),
+                        ("sgo", "SGO", 170), ("flash", "geflasht", 60), ("notiz", "Notiz", 280)):
+            self.stv.heading(c, text=t)
+            self.stv.column(c, width=w, anchor="w")
+        self.stv.pack(side="left", fill="both", expand=True)
+        self.stv.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
+        sb = ttk.Frame(sf)
+        sb.pack(side="left", fill="y", padx=4)
+        self.b_new = ttk.Button(sb, text="Neuer Stand ...", command=self.new_stand)
+        self.b_sgo = ttk.Button(sb, text="SGO bauen", command=self.build_sgo)
+        self.b_diff = ttk.Button(sb, text="2 vergleichen", command=self.do_diff)
+        self.b_show = ttk.Button(sb, text="Details", command=self.show_stand)
+        for b in (self.b_new, self.b_sgo, self.b_diff, self.b_show):
+            b.pack(fill="x", pady=1)
+
+        lower = ttk.Frame(pw)
+        pw.add(lower, weight=2)
+        lt = ttk.Frame(lower)
+        lt.pack(fill="x")
+        ttk.Label(lt, text="Ausgabe").pack(side="left")
+        self.b_stop = ttk.Button(lt, text="Abbrechen", command=self.stop, state="disabled")
+        self.b_stop.pack(side="right")
+        ttk.Button(lt, text="Leeren", command=lambda: self.out.delete("1.0", "end")).pack(side="right", padx=4)
+        self.out = tk.Text(lower, height=12, font=("Monospace", 9), wrap="none")
+        ys = ttk.Scrollbar(lower, orient="vertical", command=self.out.yview)
+        self.out.configure(yscrollcommand=ys.set)
+        ys.pack(side="right", fill="y")
+        self.out.pack(fill="both", expand=True)
+        self.out.tag_configure("err", foreground="red")
+        self.out.tag_configure("ok", foreground="green")
+        self.out.tag_configure("warn", foreground="#b36b00")
+        self.out.tag_configure("cmd", foreground="gray")
+
+    # ------------------------------------------------------------------ Daten
+    def refresh_env(self):
+        self.env = umgebung.pruefen(HERE)
+        f, w = umgebung.zusammenfassung(self.env)
+        self.env_lbl.config(text=f"{f} fehlt, {w} Warnung(en)" if f or w else "alles vorhanden",
+                            foreground="red" if f else "#b36b00" if w else "green")
+        ports = [d for d, _ in umgebung.serial_ports()]
+        self.port_cb["values"] = ports
+        if not self.port.get() and ports:
+            self.port.set(ports[0])
+        self.update_buttons()
+
+    def env_ok(self, name):
+        return any(p.name == name and p.status == "ok" for p in self.env)
+
+    def refresh_devices(self):
+        names = []
+        if os.path.isdir(ROOT):
+            names = sorted(n for n in os.listdir(ROOT) if os.path.exists(os.path.join(ROOT, n, "geraet.json")))
+        self.dev_cb["values"] = names
+        if self.dev.get() not in names:
+            self.dev.set(names[0] if names else "")
+        self.load_device()
+
+    def load_device(self):
+        keep = set(self.stv.selection()) if self.g and self.g.name == self.dev.get() else set()
+        self.g = None
+        for tv in (self.orig, self.stv):
+            tv.delete(*tv.get_children())
+        if self.dev.get():
+            try:
+                self.g = Geraet(ROOT, self.dev.get())
+            except WerkstattError as e:
+                self.log(str(e), "err")
+        if not self.g:
+            self.dev_info.config(text=f"Werkstatt: {ROOT}  (noch kein Steuergeraet angelegt)")
+            self.rw_info.config(text="")
+            self.ecu_info.config(text="")
+            self.update_buttons()
+            return
+        p = self.g.profile
+        self.dev_info.config(text=f"{p.title}  |  {p.hw_hint}  |  Bootbereich gesperrt 0x{p.protected[0]:06X}-0x{p.protected[1]:06X}"
+                                  f"  |  OBD-Flashen: {p.obd_flash}")
+        try:
+            ok, txt = self.g.rueckweg()
+        except WerkstattError as e:
+            ok, txt = False, str(e)
+        self.rw_ok = ok
+        self.rw_info.config(text=("Rueckweg: " if ok else "KEIN Rueckweg: ") + txt, foreground="green" if ok else "red")
+        im = self.g.meta.get("im_steuergeraet")
+        unsure = im and str(im.get("stand", "")).startswith("UNSICHER")
+        self.ecu_info.config(text=f"Im Steuergeraet: {im['stand']} (seit {im['seit']}, {im['methode']})" if im
+                             else "Im Steuergeraet: unbekannt", foreground="red" if unsure else "black")
+        for o in self.g.meta["originale"]:
+            self.orig.insert("", "end", iid=o["id"], values=(o["art"], o["groesse"], o["sha256"][:16], f"{o['id']}  {o['datei']}"))
+        for s in self.g.staende():
+            self.stv.insert("", "end", iid=s["id"], values=(
+                f"{s['id']} {s['name']}", s["basis"], len(s["aenderungen"]), s["pruefsumme"]["status"],
+                (s["sgo"] or {}).get("art", "-"), len(s["geflasht"]), s["notiz"]))
+        keep &= set(self.stv.get_children())
+        if keep:
+            self.stv.selection_set(list(keep))
+        self.update_buttons()
+
+    def selected(self):
+        return [self.g.stand(i) for i in self.stv.selection()] if self.g else []
+
+    def update_buttons(self):
+        if not hasattr(self, "b_stop"):
+            return
+        g = self.g
+        sel = self.selected() if g else []
+        p = g.profile if g else None
+        busy = self.proc is not None
+        serial_ok = self.env_ok("pyserial")
+        port_ok = bool(self.port.get())
+        rw_ok = bool(g and getattr(self, "rw_ok", False))
+
+        def st(btn, cond, why=None):
+            btn.state(["!disabled"] if cond and not busy else ["disabled"])
+            if not cond and why:
+                reasons.append(why)
+
+        reasons = []
+        st(self.b_import, g, None)
+        st(self.b_new, g and g.flash_originale(), "Neuer Stand: erst ein Flash-Original importieren")
+        st(self.b_sgo, len(sel) == 1, None)
+        st(self.b_diff, len(sel) == 2, None)
+        st(self.b_show, len(sel) == 1, None)
+        hw = serial_ok and port_ok
+        if g and not serial_ok:
+            reasons.append("pyserial fehlt: Hardware-Aktionen gesperrt")
+        elif g and not port_ok:
+            reasons.append("kein Port gewaehlt")
+        st(self.b_read, g and hw and p.key == "4mv", None)
+        has_sgo = len(sel) == 1 and bool(sel[0].get("sgo"))
+        st(self.b_dry, has_sgo and rw_ok, None)
+        st(self.b_flash, has_sgo and rw_ok and hw, None)
+        st(self.b_back, g and rw_ok and hw, None)
+        if len(sel) == 1 and not has_sgo:
+            reasons.append("Flashen: fuer den gewaehlten Stand erst 'SGO bauen'")
+        if g and not rw_ok:
+            reasons.append("Flashen gesperrt: kein Original-Flash als Rueckweg")
+        boot_ok = bool(g and p.bootmode and hw and self.env_ok("ME7BootTool"))
+        st(self.b_bread, boot_ok, None)
+        st(self.b_bwrite, boot_ok and len(sel) == 1 and rw_ok, None)
+        if g and p.bootmode and not self.env_ok("ME7BootTool"):
+            reasons.append("Bootmode: ME7BootTool fehlt (siehe Umgebung)")
+        self.b_stop.state(["!disabled"] if busy else ["disabled"])
+        self.reason.config(text="   |   ".join(dict.fromkeys(reasons)))
+
+    # ------------------------------------------------------------------ Ausfuehren
+    def log(self, text, tag=None):
+        self.out.insert("end", text + "\n", tag)
+        self.out.see("end")
+
+    def run(self, args, stdin_text=None, on_done=None):
+        if self.proc:
+            messagebox.showwarning("Laeuft noch", "Es laeuft bereits eine Aktion.", parent=self)
+            return
+        cmd = [sys.executable, "-u", A2TOOL] + args
+        self.log("$ a2tool " + " ".join(args), "cmd")
+        env = dict(os.environ, A2ECU_WERKSTATT=ROOT, PYTHONUNBUFFERED="1")
+        self.proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     cwd=HERE, env=env)
+        self.on_done = on_done
+        if stdin_text is not None:
+            self.proc.stdin.write(stdin_text.encode())
+        self.proc.stdin.close()
+        threading.Thread(target=self._reader, args=(self.proc,), daemon=True).start()
+        self.update_buttons()
+
+    def _reader(self, proc):
+        buf = b""
+        while True:
+            ch = proc.stdout.read1(256) if hasattr(proc.stdout, "read1") else proc.stdout.read(1)
+            if not ch:
+                break
+            buf += ch
+            while True:
+                i = min((x for x in (buf.find(b"\n"), buf.find(b"\r")) if x >= 0), default=-1)
+                if i < 0:
+                    break
+                self.q.put(("line" if buf[i:i + 1] == b"\n" else "cr", buf[:i].decode("utf-8", "replace")))
+                buf = buf[i + 1:]
+        if buf:
+            self.q.put(("line", buf.decode("utf-8", "replace")))
+        self.q.put(("done", proc.wait()))
+
+    def _pump(self):
+        try:
+            while True:
+                kind, val = self.q.get_nowait()
+                if kind == "line":
+                    if self.out.tag_ranges("cr"):
+                        self.out.delete("cr.first", "cr.last")
+                        self.out.tag_remove("cr", "1.0", "end")
+                    tag = "err" if "FEHLER" in val or "Traceback" in val else "ok" if val.strip().startswith("OK") \
+                        else "warn" if "WARN" in val else None
+                    self.log(val, tag)
+                elif kind == "cr":
+                    if self.out.tag_ranges("cr"):
+                        self.out.delete("cr.first", "cr.last")
+                    self.out.insert("end", val + "\n", "cr")
+                    self.out.see("end")
+                elif kind == "done":
+                    self.log(f"[Ende, Rueckgabe {val}]", "ok" if val == 0 else "err")
+                    self.proc = None
+                    cb, self.on_done = self.on_done, None
+                    self.load_device()
+                    if cb:
+                        cb(val)
+        except queue.Empty:
+            pass
+        self.after(100, self._pump)
+
+    def stop(self):
+        if self.proc and messagebox.askyesno(
+                "Abbrechen", "Laufende Aktion wirklich abbrechen?\n\nWaehrend des Loeschens oder Schreibens kann das "
+                "Steuergeraet danach im Bootloader bleiben. Rueckweg: 'Original zurueck'.", parent=self):
+            self.proc.terminate()
+
+    def conn_args(self):
+        a = ["--port", self.port.get()]
+        if self.addr.get():
+            a.append("--adressiert")
+        if self.verbose.get():
+            a.append("-v")
+        return a
+
+    # ------------------------------------------------------------------ Aktionen
+    def new_device(self):
+        r = NewDeviceDialog(self).run()
+        if r:
+            name, profil, notiz = r
+            args = ["geraet", "anlegen", name, "--profil", profil] + (["--notiz", notiz] if notiz else [])
+            self.run(args, on_done=lambda rc: (self.dev.set(name), self.refresh_devices()))
+
+    def do_import(self):
+        path = filedialog.askopenfilename(parent=self, title="Original importieren (BIN, SGO, EEPROM)",
+                                          filetypes=[("Flash/SGO/EEPROM", "*.bin *.BIN *.ori *.sgo *.SGO"), ("alle", "*")])
+        if not path:
+            return
+        size = os.path.getsize(path)
+        p = self.g.profile
+        args = ["import", self.g.name, path]
+        with open(path, "rb") as f:
+            magic = f.read(17)
+        if magic != b"SGML Object File\x00" and size not in (p.image_size, 512, 1024):
+            if not messagebox.askyesno("Groesse", f"{size} Byte passt weder zu Flash ({p.image_size}) noch EEPROM.\n"
+                                                  "Trotzdem als Flash importieren?", parent=self):
+                return
+            args += ["--art", "flash"]
+        self.run(args)
+
+    def new_stand(self):
+        r = NewStandDialog(self, self.g).run()
+        if r:
+            self.run(r)
+
+    def build_sgo(self):
+        s = self.selected()[0]
+        args = ["stand", "sgo", self.g.name, s["id"]]
+        v = self.g.sgo_vorlage()
+        if v and v["art"] == "sgo_fremd" or (self.g.profile.key != "4mv" and not v):
+            if not messagebox.askyesno("Experimentell", "Fuer dieses Steuergeraet gibt es keine passende Original-SGO.\n"
+                                                         "Eine neue Blockaufteilung erzeugen (EXPERIMENTELL)?", parent=self):
+                return
+            args.append("--experimentell")
+        self.run(args)
+
+    def do_diff(self):
+        a, b = self.selected()
+        self.run(["stand", "diff", self.g.name, a["id"], b["id"]])
+
+    def show_stand(self):
+        self.run(["stand", "zeige", self.g.name, self.selected()[0]["id"]])
+
+    def obd_read(self):
+        if messagebox.askyesno("Flash lesen", "Zuendung an, Motor aus.\nGelesen wird ueber den Bootloader "
+                                              "(Programmier-Session, Login). Danach Zuendung aus/an.\n\nStarten?", parent=self):
+            self.run(["obd", "lesen", self.g.name] + self.conn_args())
+
+    def obd_flash(self, dry=False):
+        s = self.selected()[0]
+        args = ["obd", "flashen", self.g.name, s["id"]]
+        exp = "EXPERIMENTELL" in (s.get("sgo") or {}).get("art", "") or self.g.profile.obd_flash.startswith("teilweise")
+        if exp:
+            if not messagebox.askyesno("Experimentell", "Der OBD-Ablauf fuer dieses Steuergeraet ist nicht vollstaendig "
+                                                         "belegt. Nur mit Fallnetz (Bootmode) fortfahren?", parent=self):
+                return
+            args.append("--experimentell")
+        if dry:
+            self.run(args + ["--trocken"])
+            return
+        text = (f"Steuergeraet {self.g.name} ({self.g.profile.title})\nStand {s['id']} '{s['name']}', "
+                f"SHA {s['sha256'][:16]}\nSGO: {s['sgo']['art']}\n\nDer Programmbereich wird geloescht und neu "
+                "beschrieben. Zuendung an, Motor aus, Ladegeraet an der Batterie.")
+        if ConfirmWordDialog(self, "Stand flashen", text, "FLASHEN").run():
+            if self.pruefen.get():
+                args.append("--pruefen")
+            self.run(args + self.conn_args(), stdin_text="FLASHEN\n")
+
+    def obd_back(self):
+        args = ["obd", "zurueck", self.g.name]
+        if self.g.profile.key != "4mv":
+            args.append("--experimentell")
+        if ConfirmWordDialog(self, "Original zurueckspielen",
+                             f"Das Original von {self.g.name} wird per OBD zurueckgespielt.", "FLASHEN").run():
+            self.run(args + self.conn_args(), stdin_text="FLASHEN\n")
+
+    def boot_read(self):
+        if messagebox.askyesno("Bootmode", "Steuergeraet im Bootmode eingeschaltet, Widerstand entfernt?", parent=self):
+            self.run(["boot", "lesen", self.g.name, "--port", self.port.get()])
+
+    def boot_write(self):
+        s = self.selected()[0]
+        text = (f"Bootmode: der KOMPLETTE Flash von {self.g.name} wird geloescht und mit Stand {s['id']} '{s['name']}' "
+                f"beschrieben, danach zurueckgelesen.\nPruefsumme: {s['pruefsumme']['status']}")
+        if ConfirmWordDialog(self, "Bootmode schreiben", text, "SCHREIBEN").run():
+            self.run(["boot", "schreiben", self.g.name, s["id"], "--port", self.port.get()], stdin_text="SCHREIBEN\n")
+
+
+def main():
+    app = App()
+    app.mainloop()
+
+
+if __name__ == "__main__":
+    main()

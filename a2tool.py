@@ -28,6 +28,8 @@ Einzelwerkzeuge:
   a2tool sgo entpacken DATEI AUS.bin [--profil 4mv|med7|me7]
   a2tool sgo bauen VORLAGE.sgo IMAGE.bin AUS.sgo [--patch ADR=W..]   (4MV: Pruefsumme wird korrigiert)
   a2tool selbsttest [--dateien ORDNER]
+  a2tool umgebung                     (was ist installiert, was fehlt)
+  python3 a2gui.py                    (grafische Oberflaeche)
 
 Diagnose (Ident, Fehlerspeicher, EEPROM) weiter mit med7toolbox.py / med7diag.py.
 Lizenz: GPL-3.0-or-later
@@ -285,6 +287,7 @@ def cmd_obd(a):
     logp = g.protokoll_pfad("obd_flashen")
     log = flash.Logger(logp)
     result = "abgebrochen"
+    f = None
     try:
         with kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say) as c:
             ok(f"Verbindung: {c.how}")
@@ -307,7 +310,10 @@ def cmd_obd(a):
         say("  Rueckweg: a2tool obd zurueck " + g.name + " --port ...  (Bootloader bleibt erhalten)")
     finally:
         log.close()
-        g.merke_geflasht(g.stand(s["id"]), "obd", result, logp)
+        before_erase = f is None or not f.erase_sent
+        if result != "ok" and before_erase:
+            say("  Abbruch vor dem Loeschen: der Inhalt des Steuergeraets ist unveraendert.")
+        g.merke_geflasht(g.stand(s["id"]), "obd", result, logp, unveraendert=(result != "ok" and before_erase))
         say(f"  Protokoll: {logp}\n  Danach Zuendung aus, 10 s warten, Zuendung an.")
 
 
@@ -444,6 +450,21 @@ def cmd_selbsttest(a):
     return 1 if bad else 0
 
 
+# =========================================================================== Umgebung
+
+def cmd_umgebung(a):
+    from a2ecu import umgebung
+    pkt = umgebung.pruefen()
+    for p in pkt:
+        mark = {"ok": "OK    ", "fehlt": "FEHLT ", "warn": "WARN  ", "info": "INFO  "}[p.status]
+        say(f"  {mark} {p.name:22s} {p.text}")
+        if p.status != "ok":
+            say(f"         fuer: {p.wofuer};  Abhilfe: {p.abhilfe}")
+    f, w = umgebung.zusammenfassung(pkt)
+    say(f"\n  {f} fehlend, {w} Warnung(en)")
+    return 1 if f else 0
+
+
 # =========================================================================== main
 
 def build_parser():
@@ -512,6 +533,9 @@ def build_parser():
     p.add_argument("--profil", choices=list(profiles.PROFILES))
     p.add_argument("--patch", action="append")
     p.set_defaults(fn=cmd_sgo)
+
+    p = sub.add_parser("umgebung")
+    p.set_defaults(fn=cmd_umgebung)
 
     p = sub.add_parser("selbsttest")
     p.add_argument("--dateien")

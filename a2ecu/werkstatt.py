@@ -314,12 +314,13 @@ class Geraet:
         with open(os.path.join(self.root, "staende", s["ordner"], "stand.json"), "w") as f:
             json.dump(s, f, indent=2, ensure_ascii=False)
 
-    def merke_geflasht(self, s, methode, ergebnis, protokoll):
+    def merke_geflasht(self, s, methode, ergebnis, protokoll, unveraendert=False):
+        """unveraendert=True: Abbruch, bevor geloescht wurde - Steuergeraet-Inhalt bleibt wie vorher."""
         s["geflasht"].append({"zeit": now(), "methode": methode, "ergebnis": ergebnis, "protokoll": protokoll})
         self._save_stand(s)
         if ergebnis == "ok":
             self.meta["im_steuergeraet"] = {"stand": s["id"], "sha256": s["sha256"], "seit": now(), "methode": methode}
-        else:
+        elif not unveraendert:
             self.meta["im_steuergeraet"] = {"stand": f"UNSICHER (Fehlversuch mit {s['id']}: {ergebnis[:60]})",
                                             "sha256": None, "seit": now(), "methode": methode}
         self.save()
