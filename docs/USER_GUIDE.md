@@ -141,7 +141,7 @@ flash, prevents it in the middle of a run, and can force it after a read.
 
 | Problem | What to check |
 |---|---|
-| *No sync byte 0x55 on address …* | Ignition on? Cable on the right port? FTDI latency 1 ms? Try **Connection → KWP header with addresses** only if a bootloader asks for it. |
+| *No sync byte 0x55 on address …* | Ignition on (wait ~10 s after switching on – the immobilizer check uses the line)? Cable on the right port? FTDI latency 1 ms? Right profile (`4mv` searches several baud rates, `med7` uses 10400)? A rate can be forced under **Connection → K-Line baud rate**. With **log every byte (-v)**: no `RX` at all = the ECU does not answer; other bytes than `55` = wrong baud rate. |
 | *Echo does not match* | K-Line wiring/cable, another program using the port. |
 | Login rejected / programming session blocked | Engine running? Look at the 4th flash status byte. |
 | Flash aborted during erase/write | Don't panic: the bootloader is intact. Flash again or **Restore original ...**. The log is in `protokoll/`. |
