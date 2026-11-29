@@ -60,3 +60,40 @@ def write_flash(port, tool, baud, image_path, log=print):
     if "eoferror" in low:
         log("  Abbruch: das Tool hat eine Rueckfrage gestellt (Chip-ID oder Groesse). Nichts bestaetigt.")
     return ok, out
+
+
+# ---------------------------------------------------------------------------- EEPROM (95040 ueber SSC)
+# Wie med7toolbox: -readeeprom/-writeeeprom -SSC 1 <Port> <Pin> mit festem Chip-Select (MED7: Port4 Pin7);
+# die Brute-Force-Suche des ME7BootTool wird nie benutzt (sie schaltet beliebige Port-Pins als Ausgang).
+
+def read_eeprom(port, tool, baud, cs, size, out_path):
+    cs_port, cs_pin = cs
+    r = subprocess.run(_cmd(port, tool, baud, ["-readeeprom", "-SSC", "1", cs_port, cs_pin, hex(size), out_path]),
+                       input=b"\n" * 8)
+    ok = os.path.exists(out_path) and os.path.getsize(out_path) == size
+    return ok, r.returncode
+
+
+def write_eeprom(port, tool, baud, cs, image_path, log=print):
+    """Schreibt die EEPROM-Datei; Eingaben wie im med7toolbox (leere Zeilen = Rueckfragen verneinen).
+    Erfolg wird zusaetzlich durch Zuruecklesen im Aufrufer belegt."""
+    cs_port, cs_pin = cs
+    proc = subprocess.Popen(_cmd(port, tool, baud, ["-writeeeprom", "-SSC", "1", cs_port, cs_pin,
+                                                     os.path.abspath(image_path)]),
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    try:
+        proc.stdin.write(b"\n" * 8)
+        proc.stdin.close()
+    except (BrokenPipeError, OSError):
+        pass
+    lines = []
+    for raw in proc.stdout:
+        for part in raw.decode(errors="replace").replace("\r", "\n").splitlines():
+            if part.strip():
+                lines.append(part)
+                log("  | " + part)
+    proc.wait()
+    out = "\n".join(lines)
+    low = out.lower()
+    ok = "not successful" not in low and "not equal" not in low and "failed" not in low and proc.returncode == 0
+    return ok, out

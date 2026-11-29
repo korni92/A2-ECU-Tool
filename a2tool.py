@@ -583,8 +583,26 @@ def _obd_bin(g, a, p):
                                  "(Experte, Bootmode-Fallnetz noetig) oder Bootmode.")
     if g.sgo_vorlage() is None:
         raise WerkstattError("Keine SGO-Vorlage importiert (z.B. eine Bosch-SGO) - wird fuer Kopf und Login gebraucht")
-    report_cs(checksums.check(p.key, bytes(img)), "Pruefsumme der BIN (vorab, Sollwerte aus der BIN)")
     pol = a.pruefsumme
+    # Vorabpruefung OHNE Steuergeraet: jeder Login zaehlt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7,
+    # deshalb wird eine falsche Pruefsumme schon hier abgefangen. Der Ident-Bereich zaehlt in keiner
+    # Summe mit; die ROMSYS-Sollwerte stehen im Bootbereich -> aus dem Original (= Steuergeraet), sonst BIN.
+    ref = bytearray(img)
+    if not chip and org is not None:
+        ref[ps:pe] = org[ps:pe]
+    herkunft = ("der BIN (Bootbereich wird geschrieben)" if chip else
+                "des Original-Dumps (Bootbereich = Steuergeraet)" if org is not None else
+                "der BIN (kein Original importiert)")
+    vor = report_cs(checksums.check(p.key, bytes(ref)), f"Vorabpruefung vor dem Login, Sollwerte {herkunft}")
+    if vor is False and pol == "abbrechen":
+        raise WerkstattError("Pruefsumme falsch - abgebrochen VOR dem Login (und damit vor dem Loeschen): "
+                             "Steuergeraet und EEPROM unberuehrt (--pruefsumme korrigieren oder ohne)")
+    if vor is False and pol == "korrigieren":
+        _, kor0 = checksums.fix(p.key, bytes(ref), boot=chip)
+        ok(f"Korrektur moeglich ({kor0}) - wird nach dem Login mit den Sollwerten des Steuergeraets angewendet")
+    if not chip and org is None:
+        warn("Ohne Original-Dump stehen die ROMSYS-Sollwerte erst nach dem Login fest (Bootbereich des "
+             "Steuergeraets); weicht er von der BIN ab, wird dann noch vor dem Loeschen abgebrochen")
     nur = (a.schreiben == "aenderungen") and not chip
     if chip:
         layout = ((p.protected[0], p.protected[1]),) + tuple(p.sgo_layout)
@@ -835,6 +853,120 @@ def cmd_diag(a):
 
 # =========================================================================== Bootmode
 
+BOOTMODE_HINWEIS = ("Bootmode starten: Steuergeraet stromlos, Pin 24 des Flash ueber 1 kOhm auf Masse bruecken, "
+                    "Strom einschalten und die Bruecke halten, bis der Bootmode laeuft (Handshake/erste "
+                    "Bootmode-Aktion). Danach kann die Bruecke weg; mehrere Bootmode-Aktionen nacheinander gehen "
+                    "bis zum naechsten Neustart.")
+
+
+def _eeprom_text(img):
+    from a2ecu import eeprom
+    f, lg, pr = eeprom.status(img)
+    t = f"Flags 0x{f:02X}, Logins {lg}, Programmierungen {pr}"
+    if not eeprom.kopien_gleich(img):
+        f2, l2, p2 = eeprom.status(img, 31)
+        t += f" (Kopie Seite 31 abweichend: Flags 0x{f2:02X}, Logins {l2}, Programmierungen {p2})"
+    return t
+
+
+def _boot_eeprom(g, a, boot, tool, port):
+    """EEPROM 95040 im Bootmode lesen bzw. schreiben (vorher immer Sicherung, danach Rueckleseprobe)."""
+    from a2ecu import eeprom
+    p = g.profile
+    if not p.boot_eeprom_cs:
+        raise WerkstattError(f"{p.key}: Chip-Select des EEPROM fuer den Bootmode nicht hinterlegt")
+    say("  " + BOOTMODE_HINWEIS)
+    stamp = time.strftime('%Y%m%d_%H%M%S')
+
+    def lesen(name, notiz):
+        out = os.path.join(g.root, "protokoll", f"{stamp}_{name}.bin")
+        okk, _ = boot.read_eeprom(port, tool, a.baud, p.boot_eeprom_cs, eeprom.SIZE, out)
+        if not okk:
+            raise WerkstattError("EEPROM lesen im Bootmode fehlgeschlagen (Bootmode aktiv? Kabel/Port?)")
+        with open(out, "rb") as f:
+            data = f.read()
+        if data in (b"\xff" * eeprom.SIZE, bytes(eeprom.SIZE)):
+            raise WerkstattError(f"EEPROM-Abbild leer (nur FF/00) - Chip-Select {p.boot_eeprom_cs} richtig?")
+        for r in g.importieren(out, "eeprom", notiz):
+            ok(f"EEPROM-Original {r['id']} (SHA {r['sha256'][:16]}) -> {out}")
+        okp, bad = eeprom.pruefe(data)
+        (ok if not bad else warn)(f"Seiten-Pruefsummen: {len(okp)} ok, {len(bad)} falsch"
+                                  + (f" (Seiten {', '.join(map(str, bad))})" if bad else ""))
+        say("  Flash-Status im EEPROM: " + _eeprom_text(data))
+        return out, data
+
+    if a.aktion == "eeprom-lesen":
+        st = Schritte("EEPROM lesen (Bootmode, ME7BootTool -readeeprom)")
+        st(1)
+        lesen("boot_eeprom", "Bootmode gelesen")
+        st.fertig(True, "EEPROM gelesen")
+        g.verlauf(aktion="boot_eeprom_lesen")
+        return
+    aend = {k: (None if v is None else int(v, 0)) for k, v in
+            (("flags", a.flags), ("logins", a.logins), ("prog", a.programmierungen))}
+    if a.datei and any(v is not None for v in aend.values()):
+        raise WerkstattError("Entweder --datei oder --flags/--logins/--programmierungen (Aenderung am gelesenen EEPROM)")
+    if not a.datei and all(v is None for v in aend.values()):
+        raise WerkstattError("Was schreiben? --datei EEPROM.bin oder --flags/--logins/--programmierungen")
+    st = Schritte("Sicherung: aktuelles EEPROM lesen (Bootmode)", "Neues EEPROM pruefen",
+                  "EEPROM schreiben (Bootmode)", "Zuruecklesen und vergleichen")
+    st(1)
+    sich, alt = lesen("boot_eeprom_vor_schreiben", "Bootmode gelesen (Sicherung vor dem Schreiben)")
+    st(2)
+    if a.datei:
+        with open(a.datei, "rb") as f:
+            neu = f.read()
+        if len(neu) != eeprom.SIZE:
+            raise WerkstattError(f"{a.datei}: {len(neu)} Byte statt {eeprom.SIZE} (95040)")
+        diff = [(i, alt[i], neu[i]) for i in range(eeprom.SIZE) if alt[i] != neu[i]]
+        quelle = os.path.basename(a.datei)
+    else:
+        neu, diff = eeprom.setze_status(alt, **aend)
+        quelle = "gelesenes EEPROM, Flash-Status geaendert"
+    okp, bad = eeprom.pruefe(neu)
+    if not a.datei:          # nur Statusaenderung: Seiten, die schon im Steuergeraet falsch sind, nicht anlasten
+        bad = sorted(set(bad) - set(eeprom.pruefe(alt)[1]))
+    say(f"  Neu ({quelle}): " + _eeprom_text(neu))
+    say(f"  {len(diff)} Byte anders als im Steuergeraet" + (": " + ", ".join(
+        f"0x{i:03X} {x:02X}->{y:02X}" for i, x, y in diff[:16]) + (" ..." if len(diff) > 16 else "") if diff else ""))
+    if not diff:
+        ok("EEPROM im Steuergeraet ist schon genau so - nichts zu schreiben")
+        st.fertig(True, "nichts zu schreiben")
+        return
+    if bad:
+        warn(f"Seiten-Pruefsumme falsch: Seiten {', '.join(map(str, bad))}")
+        if not a.pruefsumme_falsch_ok:
+            raise WerkstattError("Nicht geschrieben (Seiten-Pruefsumme falsch). Trotzdem: --pruefsumme-falsch-ok")
+    if not confirm_word(f"EEPROM im Bootmode ueberschreiben ({len(diff)} Byte). Sicherung: {sich}", "EEPROM"):
+        say("  Abgebrochen. Nichts geschrieben.")
+        return 1
+    neu_p = os.path.join(g.root, "protokoll", f"{stamp}_boot_eeprom_neu.bin")
+    with open(neu_p, "wb") as f:
+        f.write(neu)
+    st(3)
+    okk, out = boot.write_eeprom(port, tool, a.baud, p.boot_eeprom_cs, neu_p, say)
+    if not okk:
+        warn("ME7BootTool meldet einen Fehler - Zuruecklesen zeigt den tatsaechlichen Inhalt")
+    st(4)
+    rb = os.path.join(g.root, "protokoll", f"{stamp}_boot_eeprom_rueckleseprobe.bin")
+    rok, _ = boot.read_eeprom(port, tool, a.baud, p.boot_eeprom_cs, eeprom.SIZE, rb)
+    same = rok and open(rb, "rb").read() == neu
+    (ok if same else fail)(f"Rueckleseprobe: {'identisch' if same else 'ABWEICHUNG oder nicht lesbar'}")
+    if not same:
+        say(f"  Sicherung zurueckschreiben: a2tool boot eeprom-schreiben {g.name} --datei {sich} --port {port}")
+    logp = g.protokoll_pfad("boot_eeprom")
+    with open(logp, "w") as f:
+        f.write(json.dumps({"quelle": quelle, "sicherung": sich, "neu": neu_p, "diff": [[i, x, y] for i, x, y in diff],
+                            "ergebnis": "ok" if same else "abweichung", "ausgabe": out[-4000:]},
+                           ensure_ascii=False) + "\n")
+    g.verlauf(aktion="boot_eeprom_schreiben", quelle=quelle, ergebnis="ok" if same else "abweichung",
+              protokoll=logp)
+    st.fertig(same, "EEPROM geschrieben" if same else "Rueckleseprobe abweichend")
+    if same and not a.datei:
+        say("  Nach dem naechsten Start zeigt die Identifikation (Flash-Status) die neuen Werte.")
+    return 0 if same else 1
+
+
 def cmd_boot(a):
     from a2ecu import boot
     g = Geraet(ROOT, a.name)
@@ -845,6 +977,8 @@ def cmd_boot(a):
     if not tool:
         raise WerkstattError("ME7BootTool.py nicht gefunden (git clone https://github.com/EcuProg7/C167BootTool.git)")
     port = port_of(a)
+    if a.aktion in ("eeprom-lesen", "eeprom-schreiben"):
+        return _boot_eeprom(g, a, boot, tool, port)
     if a.aktion == "lesen":
         out = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_boot_flash.bin")
         st = Schritte("Flash lesen (Bootmode, ME7BootTool)", "Import und Pruefsumme")
@@ -1160,13 +1294,16 @@ def build_parser():
     p.set_defaults(fn=cmd_diag)
 
     p = sub.add_parser("boot")
-    p.add_argument("aktion", choices=["lesen", "schreiben"])
+    p.add_argument("aktion", choices=["lesen", "schreiben", "eeprom-lesen", "eeprom-schreiben"])
     p.add_argument("name")
     p.add_argument("stand", nargs="?")
     p.add_argument("--port")
     p.add_argument("--baud", type=int, default=57600)
+    p.add_argument("--flags", help="eeprom-schreiben: 0x1E8 (z.B. 0x00 = sauber)")
+    p.add_argument("--logins", help="eeprom-schreiben: 0x1E9 Logins im Bootloader")
+    p.add_argument("--programmierungen", help="eeprom-schreiben: 0x1EA abgeschlossene Programmierungen")
     p.add_argument("--tool", default="C167BootTool/ME7BootTool.py")
-    p.add_argument("--datei", help="komplette BIN-Datei schreiben (inkl. Bootbereich)")
+    p.add_argument("--datei", help="schreiben: komplette BIN inkl. Bootbereich; eeprom-schreiben: EEPROM-Datei (512 Byte)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.add_argument("--bootloader-ok", action="store_true")
     p.set_defaults(fn=cmd_boot)
