@@ -25,6 +25,9 @@ class Profile:
     rom_checksum: str          # "4mv" | "me7" | ""
     obd_write: bool = True     # SGO-Flashen ueber OBD erlaubt
     obd_read_via: str = "vag"  # "vag" (a2ecu.flash) | "med7diag"
+    obd_write_experimental: bool = False   # OBD-Schreiben nur mit --experimentell (Fallnetz Bootmode)
+    sgo_layout: tuple = ()     # Blockaufteilung fuer selbst erzeugte SGOs: ((start, ende), ...)
+    busy_nrcs: tuple = (0x21,)  # NRCs, bei denen 33 C4/C5 wiederholt wird
     notes: list = field(default_factory=list)
 
 
@@ -55,20 +58,36 @@ PROFILES = {
         image_base=0x800000, image_size=0x100000, endian="little",
         eeprom="95040 (512 Byte)", sgo_format=0x11,
         protected=(0x800000, 0x80FFFF),
-        obd_flash="nicht vorgesehen - Schreiben nur im Bootmode",
+        obd_flash="EXPERIMENTELL - Ablauf aus dem Bootloader abgeleitet, noch nie am Steuergeraet gelaufen; "
+                  "nur mit --experimentell und Fallnetz Bootmode",
         obd_read="belegt (med7diag: Programmier-Session, Login, RequestUpload 0x35; Wegfahrsperre muss "
                  "authentifiziert sein; setzt Flash-Flag und Zaehler im EEPROM 0x1E8/0x1E9)",
         kline_addresses=(0x11, 0x01),
-        erase_fingerprint=False, transfer_chunk=128,
+        erase_fingerprint=True, transfer_chunk=128,
         bootmode="ME7BootTool", rom_checksum="me7", obd_write=False, obd_read_via="med7diag",
+        obd_write_experimental=True,
+        sgo_layout=((0x810000, 0x81FFFF), (0x820000, 0x8FFFFF)),
+        busy_nrcs=(0x21, 0x23),
         notes=[
             "Bootmode lesen und schreiben am Teststeuergeraet erprobt (med7toolbox).",
             "OBD-Lesen per RequestUpload erprobt, byte-gleich zum Bootmode-Dump.",
             "Pruefsummen: Multipoint-Block per me7checksum.py (an 2 Images bestaetigt).",
             "Bootmode: ME7BootTool -readextflash / -writeextflash me7 (AM29F800BB, Bottom Boot).",
             "Seed/Key: SA2 wie ME7 (0x5FBD5DBD, 5 Runden) - Konstante im Bootbereich 0x443C/0x95F6.",
-            "Routinen C4/C5 werden im Bootbereich verglichen (0xA2EE/0xA2F4).",
-            "Ohne echte MED7-SGO ist die Blockaufteilung nicht belegt; OBD-Flashen ist gesperrt.",
+            "Bootloader (aus dem Code, Programmier-Routinen laufen aus RAM 0x38xxxx, Kopie im Flash ab 0x5DE6):",
+            "  31 C4: genau 14 Byte = Start(3) Ende(3) + 6 Byte Kennung (nicht alle 0, wird ins EEPROM "
+            "0x1E0/0x1F0 geschrieben); Antwort 71 C4 sofort, Ergebnis 33 C4 (7F 33 23 = laeuft noch).",
+            "  Loeschbereich: Start = Sektoranfang, Ende+1 = Sektoranfang (Tabelle 0x806242, 29F800BB). "
+            "0x810000-0x81FFFF eigener Weg (sichert 0x818000-0x81818E nach 0x80FC00); "
+            "ab 0x820000 nur, wenn der Kopf bei 0x808000 gueltig ist. 0x810000-0x8FFFFF in EINEM Auftrag "
+            "wird abgelehnt.",
+            "  34: Adresse 0x800000-0x8FFFFF, Format mit Kompression UND Verschluesselung (0x11), "
+            "Antwort 74 FB.",
+            "  36: Strom wie in der SGO: Text bis 0x1A, Versionsbyte 01, BCB-Token XOR 'GEHEIM'; "
+            "7F 36 78 waehrend der Verarbeitung.",
+            "  31 C5: genau 10 Byte = Start(3) Ende(3) Summe(2); Summe = untere 16 Bit CRC32.",
+            "  Nach dem Neustart prueft der Bootloader die ROMSYS-Seitensumme (Kopf 0x808000) und "
+            "startet erst dann die Anwendung.",
         ]),
     "me7": Profile(
         key="me7", title="Bosch ME7.1.1 (Referenz A3 3.2 DQ)",

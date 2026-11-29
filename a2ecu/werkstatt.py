@@ -314,10 +314,13 @@ class Geraet:
             if not experimentell_ok:
                 raise WerkstattError("Vorlage passt nicht zur Blockaufteilung dieses Profils (fremde SGO oder "
                                      "Bootbereich). Mit --experimentell wird eine neue Aufteilung erzeugt.")
-            start = p.protected[1] + 1
-            data_start = p.image_base + p.image_size - 0x20000
-            blocks = [(start, img[start - p.image_base:data_start - p.image_base], p.sgo_format),
-                      (data_start, img[data_start - p.image_base:], p.sgo_format)]
+            if p.sgo_layout:
+                layout = p.sgo_layout
+            else:
+                start = p.protected[1] + 1
+                data_start = p.image_base + p.image_size - 0x20000
+                layout = ((start, data_start - 1), (data_start, p.image_base + p.image_size - 1))
+            blocks = [(a, img[a - p.image_base:e - p.image_base + 1], p.sgo_format) for a, e in layout]
             name, version = tmpl.name, tmpl.version or "0000"
             if profiles.guess_from_sgo(tmpl) != p.key:
                 m = re.search(rb"(0\d\d906\d\d\d[A-Z]{0,2})\s+ME?D?7[\d.]*\s+(\d{4})", img)
