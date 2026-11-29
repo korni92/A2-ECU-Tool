@@ -527,7 +527,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("A2 ECU Tool")
-        self.geometry("1200x860")
+        self.geometry("1280x900")
+        self.minsize(1100, 760)
         self.proc = None
         self.q = queue.Queue()
         self.g = None
@@ -539,115 +540,130 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ Aufbau
     def _build(self):
-        top = ttk.Frame(self, padding=(6, 6, 6, 0))
+        st = ttk.Style(self)
+        st.configure("Warn.TLabel", foreground="#b36b00")
+        st.configure("Danger.TLabel", foreground="#b00020")
+        st.configure("Hint.TLabel", foreground="#555555")
+        st.configure("Head.TLabel", font=("TkDefaultFont", 10, "bold"))
+        st.configure("Danger.TLabelframe.Label", foreground="#b00020")
+
+        # ---- Kopf: Steuergeraet, Port, Optionen, Umgebung
+        top = ttk.Frame(self, padding=(8, 8, 8, 4))
         top.pack(fill="x")
-        ttk.Label(top, text="Steuergeraet:").pack(side="left")
+        ttk.Label(top, text="Steuergeraet", style="Head.TLabel").pack(side="left")
         self.dev = tk.StringVar()
-        self.dev_cb = ttk.Combobox(top, textvariable=self.dev, state="readonly", width=22)
-        self.dev_cb.pack(side="left", padx=4)
+        self.dev_cb = ttk.Combobox(top, textvariable=self.dev, state="readonly", width=26)
+        self.dev_cb.pack(side="left", padx=(6, 2))
         self.dev_cb.bind("<<ComboboxSelected>>", lambda e: self.load_device())
-        ttk.Button(top, text="Neu ...", command=self.new_device).pack(side="left")
-        self.env_btn = ttk.Button(top, text="Umgebung", command=lambda: EnvDialog(self, self.env))
+        ttk.Button(top, text="Neu ...", width=6, command=self.new_device).pack(side="left")
+        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=10)
+        ttk.Label(top, text="Port", style="Head.TLabel").pack(side="left")
+        self.port = tk.StringVar()
+        self.port_cb = ttk.Combobox(top, textvariable=self.port, width=24)
+        self.port_cb.pack(side="left", padx=(6, 2))
+        self.port.trace_add("write", lambda *a: self.update_buttons())
+        ttk.Button(top, text="Neu pruefen", command=self.refresh_env).pack(side="left")
+        self.addr = tk.BooleanVar()
+        self.verbose = tk.BooleanVar()
+        mb = ttk.Menubutton(top, text="Verbindung")
+        m = tk.Menu(mb, tearoff=False)
+        m.add_checkbutton(label="KWP-Header mit Adressen (0x10/0xF1)", variable=self.addr)
+        m.add_checkbutton(label="jedes Byte protokollieren (-v)", variable=self.verbose)
+        mb["menu"] = m
+        mb.pack(side="left", padx=6)
+        self.env_btn = ttk.Button(top, text="Umgebung ...", command=lambda: EnvDialog(self, self.env))
         self.env_btn.pack(side="right")
         self.env_lbl = ttk.Label(top, text="")
         self.env_lbl.pack(side="right", padx=6)
 
-        top2 = ttk.Frame(self, padding=(6, 4, 6, 0))
-        top2.pack(fill="x")
-        ttk.Label(top2, text="Port:").pack(side="left")
-        self.port = tk.StringVar()
-        self.port_cb = ttk.Combobox(top2, textvariable=self.port, width=30)
-        self.port_cb.pack(side="left", padx=4)
-        self.port.trace_add("write", lambda *a: self.update_buttons())
-        ttk.Button(top2, text="Ports/Umgebung neu pruefen", command=self.refresh_env).pack(side="left")
-        self.addr = tk.BooleanVar()
-        ttk.Checkbutton(top2, text="KWP-Header mit Adressen (0x10/0xF1)", variable=self.addr).pack(side="left", padx=10)
-        self.verbose = tk.BooleanVar()
-        ttk.Checkbutton(top2, text="jedes Byte protokollieren (-v)", variable=self.verbose).pack(side="left")
-
-        info = ttk.Frame(self, padding=(6, 0))
+        # ---- Status des Steuergeraets
+        info = ttk.Frame(self, padding=(8, 0, 8, 4))
         info.pack(fill="x")
-        self.dev_info = ttk.Label(info, text="", foreground="gray", wraplength=1160, justify="left")
+        self.dev_info = ttk.Label(info, text="", style="Hint.TLabel", wraplength=1240, justify="left")
         self.dev_info.pack(anchor="w")
-        self.rw_info = ttk.Label(info, text="")
-        self.rw_info.pack(anchor="w")
-        self.ecu_info = ttk.Label(info, text="")
-        self.ecu_info.pack(anchor="w")
-        self.reason = ttk.Label(info, text="", foreground="#b36b00", wraplength=1060, justify="left")
+        line = ttk.Frame(info)
+        line.pack(fill="x")
+        self.rw_info = ttk.Label(line, text="")
+        self.rw_info.pack(side="left")
+        ttk.Label(line, text="   |   ").pack(side="left")
+        self.ecu_info = ttk.Label(line, text="")
+        self.ecu_info.pack(side="left")
+        self.reason = ttk.Label(info, text="", style="Warn.TLabel", wraplength=1240, justify="left")
         self.reason.pack(anchor="w")
 
-        af = ttk.Frame(self, padding=(6, 4, 6, 0))
-        af.pack(fill="x")
-        obd = ttk.LabelFrame(af, text="OBD / K-Line", padding=4)
-        obd.pack(side="left")
-        self.b_read = ttk.Button(obd, text="Flash lesen", command=self.obd_read)
-        self.b_dry = ttk.Button(obd, text="Trockenlauf", command=lambda: self.obd_flash(dry=True))
-        self.b_flash = ttk.Button(obd, text="Stand flashen ...", command=self.obd_flash)
-        self.b_back = ttk.Button(obd, text="Original zurueck ...", command=self.obd_back)
-        self.b_sgofile = ttk.Button(obd, text="SGO-Datei ...", command=self.obd_flash_file)
-        self.pruefen = tk.BooleanVar(value=False)   # Kontroll-Lesen: weiterer Login, setzt Flag/Zaehler
-        self.c_pruef = ttk.Checkbutton(obd, text="danach zuruecklesen", variable=self.pruefen)
-        self.erzw = tk.BooleanVar(value=False)      # MED7: nach dem Lesen abschliessen (Bit 7 weg, 0x1EA +1)
-        self.c_erzw = ttk.Checkbutton(obd, text="Lesen: Bit 7 loeschen", variable=self.erzw)
-        self.modus = tk.StringVar(value="sicher")
-        self.c_modus = ttk.Combobox(obd, textvariable=self.modus, values=["sicher", "schnell"],
-                                    state="readonly", width=8)
-        for b in (self.b_read, self.c_erzw, self.b_dry, self.b_flash, self.b_sgofile, self.b_back, self.c_pruef,
-                  self.c_modus):
-            b.pack(side="left", padx=2)
-        boot = ttk.LabelFrame(af, text="Bootmode (MED7)", padding=4)
-        boot.pack(side="left", padx=8)
-        self.b_bread = ttk.Button(boot, text="Flash lesen", command=self.boot_read)
-        self.b_bwrite = ttk.Button(boot, text="Stand schreiben ...", command=self.boot_write)
-        self.b_bfile = ttk.Button(boot, text="BIN-Datei ...", command=self.boot_write_file)
-        self.b_beread = ttk.Button(boot, text="EEPROM lesen", command=self.boot_eeprom_read)
-        self.b_bewrite = ttk.Button(boot, text="EEPROM schreiben ...", command=self.boot_eeprom_write)
-        for b in (self.b_bread, self.b_bwrite, self.b_bfile, self.b_beread, self.b_bewrite):
-            b.pack(side="left", padx=2)
-        af2 = ttk.Frame(self, padding=(6, 4, 6, 0))
-        af2.pack(fill="x")
-        dg = ttk.LabelFrame(af2, text="Diagnose (K-Line, normale Sitzung: kein Login, kein Zaehler)", padding=4)
-        dg.pack(side="left")
-        self.b_ident = ttk.Button(dg, text="Identifikation", command=lambda: self.diag("ident"))
-        self.b_dtc = ttk.Button(dg, text="Fehlerspeicher lesen", command=lambda: self.diag("fehler"))
-        self.b_clr = ttk.Button(dg, text="Fehlerspeicher loeschen ...", command=self.diag_clear)
-        self.b_eep = ttk.Button(dg, text="EEPROM lesen", command=lambda: self.diag("eeprom"))
-        for b in (self.b_ident, self.b_dtc, self.b_clr, self.b_eep):
-            b.pack(side="left", padx=2)
-        ex = ttk.LabelFrame(af2, text="Experte (OBD)", padding=4)
-        ex.pack(side="left", padx=8)
-        self.b_binobd = ttk.Button(ex, text="BIN ueber OBD ...", command=self.obd_bin)
-        self.b_binobd.pack(side="left", padx=2)
-
         pw = ttk.PanedWindow(self, orient="vertical")
-        pw.pack(fill="both", expand=True, padx=6, pady=6)
-        upper = ttk.Frame(pw)
-        pw.add(upper, weight=3)
+        pw.pack(fill="both", expand=True, padx=8, pady=(0, 8))
+        self.nb = ttk.Notebook(pw)
+        pw.add(self.nb, weight=3)
 
-        of = ttk.LabelFrame(upper, text="Originale (schreibgeschuetzt)", padding=4)
-        of.pack(fill="x")
-        self.orig = ttk.Treeview(of, columns=("art", "groesse", "sha", "datei"), show="headings", height=3)
-        for c, t, w in (("art", "Art", 110), ("groesse", "Byte", 80), ("sha", "SHA-256", 140), ("datei", "Datei", 520)):
-            self.orig.heading(c, text=t)
+        def tab(title):
+            f = ttk.Frame(self.nb, padding=10)
+            self.nb.add(f, text=f"  {title}  ")
+            return f
+
+        def zeile(parent, r, text, cmd, desc, width=24):
+            b = ttk.Button(parent, text=text, command=cmd, width=width)
+            b.grid(row=r, column=0, sticky="w", pady=2)
+            ttk.Label(parent, text=desc, style="Hint.TLabel", wraplength=440,
+                      justify="left").grid(row=r, column=1, sticky="w", padx=(10, 0))
+            return b
+
+        # ---- Reiter 1: Diagnose
+        t = tab("Diagnose")
+        dg = ttk.LabelFrame(t, text="K-Line, normale Sitzung - kein Login, kein Zaehler im EEPROM", padding=8)
+        dg.pack(anchor="nw", fill="x")
+        self.b_ident = zeile(dg, 0, "Identifikation", lambda: self.diag("ident"),
+                             "Teilenummer, Softwareversion, Bosch-Nummern, Flash-Status (Flags/Logins/Programmierungen)")
+        self.b_dtc = zeile(dg, 1, "Fehlerspeicher lesen", lambda: self.diag("fehler"), "")
+        self.b_clr = zeile(dg, 2, "Fehlerspeicher loeschen ...", self.diag_clear, "zeigt vorher und nachher")
+        self.b_eep = zeile(dg, 3, "EEPROM lesen (OBD)", lambda: self.diag("eeprom"),
+                           "MED7: Spiegel 0x600000, verweigerte Seiten aus der RAM-Kopie; vollstaendig nur im Bootmode")
+
+        # ---- Reiter 2: Sichern
+        t = tab("Lesen / Sichern")
+        row = ttk.Frame(t)
+        row.pack(fill="x")
+        ob = ttk.LabelFrame(row, text="Ueber OBD (Bootloader-Login)", padding=8)
+        ob.pack(side="left", fill="both", expand=True)
+        self.b_read = zeile(ob, 0, "Flash lesen", self.obd_read,
+                            "MED7: Login setzt EEPROM 0x1E8 Bit 7 und zaehlt 0x1E9 hoch", width=18)
+        self.erzw = tk.BooleanVar(value=False)      # MED7: nach dem Lesen abschliessen (Bit 7 weg, 0x1EA +1)
+        self.c_erzw = ttk.Checkbutton(ob, text="danach abschliessen: Bit 7 loeschen (Programmierungen +1)",
+                                      variable=self.erzw)
+        self.c_erzw.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        bm = ttk.LabelFrame(row, text="Im Bootmode (ME7BootTool)", padding=8)
+        bm.pack(side="left", fill="both", expand=True, padx=(8, 0))
+        self.b_bread = zeile(bm, 0, "Flash lesen", self.boot_read, "kompletter Flash inkl. Bootbereich", width=18)
+        self.b_beread = zeile(bm, 1, "EEPROM lesen", self.boot_eeprom_read, "95040, vollstaendig", width=18)
+        ttk.Label(bm, text=BOOT_HINWEIS, style="Hint.TLabel", wraplength=520,
+                  justify="left").grid(row=2, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        of = ttk.LabelFrame(t, text="Originale (schreibgeschuetzt: Dumps, SGOs, EEPROMs)", padding=6)
+        of.pack(fill="both", expand=True, pady=(8, 0))
+        self.orig = ttk.Treeview(of, columns=("art", "groesse", "sha", "datei"), show="headings", height=4)
+        for c, tt, w in (("art", "Art", 110), ("groesse", "Byte", 80), ("sha", "SHA-256", 140), ("datei", "Datei", 560)):
+            self.orig.heading(c, text=tt)
             self.orig.column(c, width=w, anchor="w")
-        self.orig.pack(side="left", fill="x", expand=True)
-        ob = ttk.Frame(of)
-        ob.pack(side="left", fill="y", padx=4)
-        self.b_import = ttk.Button(ob, text="Importieren ...", command=self.do_import)
+        self.orig.pack(side="left", fill="both", expand=True)
+        obb = ttk.Frame(of)
+        obb.pack(side="left", fill="y", padx=(6, 0))
+        self.b_import = ttk.Button(obb, text="Importieren ...", command=self.do_import)
         self.b_import.pack(fill="x")
 
-        sf = ttk.LabelFrame(upper, text="Versuchsstaende", padding=4)
-        sf.pack(fill="both", expand=True, pady=(6, 0))
+        # ---- Reiter 3: Staende und Flashen
+        t = tab("Staende & Flashen (OBD)")
+        sf = ttk.Frame(t)
+        sf.pack(fill="both", expand=True)
         self.stv = ttk.Treeview(sf, columns=("name", "basis", "aend", "pruef", "sgo", "flash", "notiz"),
                                 show="headings", height=6, selectmode="extended")
-        for c, t, w in (("name", "Name", 140), ("basis", "Basis", 50), ("aend", "Aend.", 50), ("pruef", "Pruefsumme", 200),
-                        ("sgo", "SGO", 170), ("flash", "geflasht", 60), ("notiz", "Notiz", 240)):
-            self.stv.heading(c, text=t)
+        for c, tt, w in (("name", "Name", 170), ("basis", "Basis", 50), ("aend", "Aend.", 50),
+                         ("pruef", "Pruefsumme", 210), ("sgo", "SGO", 160), ("flash", "geflasht", 60),
+                         ("notiz", "Notiz", 260)):
+            self.stv.heading(c, text=tt)
             self.stv.column(c, width=w, anchor="w")
         self.stv.pack(side="left", fill="both", expand=True)
         self.stv.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
         sb = ttk.Frame(sf)
-        sb.pack(side="left", fill="y", padx=4)
+        sb.pack(side="left", fill="y", padx=(6, 0))
         self.b_new = ttk.Button(sb, text="Neuer Stand ...", command=self.new_stand)
         self.b_sgo = ttk.Button(sb, text="SGO bauen", command=self.build_sgo)
         self.b_diff = ttk.Button(sb, text="2 vergleichen", command=self.do_diff)
@@ -655,12 +671,56 @@ class App(tk.Tk):
         self.b_fix = ttk.Button(sb, text="Summe korrigieren ...", command=self.fix_checksum)
         for b in (self.b_new, self.b_sgo, self.b_diff, self.b_show, self.b_fix):
             b.pack(fill="x", pady=1)
+        fl = ttk.LabelFrame(t, text="Ueber OBD flashen (Werkstattweg: SGO, Bootbereich bleibt unberuehrt)", padding=8)
+        fl.pack(fill="x", pady=(8, 0))
+        self.sel_info = ttk.Label(fl, text="", style="Head.TLabel")
+        self.sel_info.grid(row=0, column=0, columnspan=6, sticky="w", pady=(0, 4))
+        self.b_dry = ttk.Button(fl, text="Trockenlauf", command=lambda: self.obd_flash(dry=True))
+        self.b_flash = ttk.Button(fl, text="Gewaehlten Stand flashen ...", command=self.obd_flash)
+        self.b_dry.grid(row=1, column=0, sticky="w")
+        self.b_flash.grid(row=1, column=1, sticky="w", padx=4)
+        ttk.Label(fl, text="Modus").grid(row=1, column=2, sticky="e", padx=(16, 4))
+        self.modus = tk.StringVar(value="sicher")
+        self.c_modus = ttk.Combobox(fl, textvariable=self.modus, values=["sicher", "schnell"],
+                                    state="readonly", width=8)
+        self.c_modus.grid(row=1, column=3, sticky="w")
+        self.pruefen = tk.BooleanVar(value=False)   # Kontroll-Lesen: weiterer Login, setzt Flag/Zaehler
+        self.c_pruef = ttk.Checkbutton(fl, text="danach zuruecklesen (weiterer Login)", variable=self.pruefen)
+        self.c_pruef.grid(row=1, column=4, sticky="w", padx=(16, 0))
+        self.b_sgofile = ttk.Button(fl, text="SGO-Datei flashen ...", command=self.obd_flash_file)
+        self.b_back = ttk.Button(fl, text="Original zurueck ...", command=self.obd_back)
+        self.b_sgofile.grid(row=2, column=0, sticky="w", pady=(6, 0))
+        self.b_back.grid(row=2, column=1, sticky="w", padx=4, pady=(6, 0))
 
+        # ---- Reiter 4: Experte
+        t = tab("Experte")
+        ttk.Label(t, text="Hier wird ohne die Sicherungen des Werkstattwegs geschrieben. Inhalt, Pruefsummen und "
+                          "Rueckweg verantwortest du selbst - der Bootmode ist das Fallnetz.",
+                  style="Warn.TLabel", wraplength=1100, justify="left").pack(anchor="w", pady=(0, 6))
+        ex = ttk.LabelFrame(t, text="OBD", padding=8)
+        ex.pack(fill="x")
+        self.b_binobd = zeile(ex, 0, "BIN ueber OBD ...", self.obd_bin,
+                              "komplette BIN; nur Aenderungen oder alles; Pruefsumme abbrechen/korrigieren/ohne; "
+                              "Experte+: Ident per Chip-Erase")
+        bw = ttk.LabelFrame(t, text="Bootmode schreiben", style="Danger.TLabelframe", padding=8)
+        bw.pack(fill="x", pady=(8, 0))
+        self.b_bwrite = zeile(bw, 0, "Gewaehlten Stand schreiben ...", self.boot_write,
+                              "kompletter Flash inkl. Bootbereich, danach Rueckleseprobe (Stand im Reiter "
+                              "'Staende & Flashen' waehlen)", width=28)
+        self.b_bfile = zeile(bw, 1, "BIN-Datei schreiben ...", self.boot_write_file,
+                             "komplette 1-MB-Datei, wird als Stand abgelegt", width=28)
+        self.b_bewrite = zeile(bw, 2, "EEPROM schreiben ...", self.boot_eeprom_write,
+                               "Flash-Status (Flags/Logins/Programmierungen) setzen oder EEPROM-Datei; vorher "
+                               "Sicherung, danach Rueckleseprobe", width=28)
+        ttk.Label(bw, text=BOOT_HINWEIS, style="Hint.TLabel", wraplength=1000,
+                  justify="left").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
+
+        # ---- Ausgabe
         lower = ttk.Frame(pw)
         pw.add(lower, weight=2)
         lt = ttk.Frame(lower)
-        lt.pack(fill="x")
-        ttk.Label(lt, text="Ausgabe").pack(side="left")
+        lt.pack(fill="x", pady=(4, 0))
+        ttk.Label(lt, text="Ausgabe", style="Head.TLabel").pack(side="left")
         self.b_stop = ttk.Button(lt, text="Abbrechen", command=self.stop, state="disabled")
         self.b_stop.pack(side="right")
         ttk.Button(lt, text="Leeren", command=lambda: self.out.delete("1.0", "end")).pack(side="right", padx=4)
@@ -670,12 +730,14 @@ class App(tk.Tk):
         self.pbar.pack(side="left", fill="x", expand=True)
         self.plabel = ttk.Label(pf, text="", width=58, anchor="w")
         self.plabel.pack(side="left", padx=6)
-        body = ttk.Frame(lower)
+        body = ttk.PanedWindow(lower, orient="horizontal")
         body.pack(fill="both", expand=True)
-        self.plist = tk.Listbox(body, width=48, height=10, font=("Monospace", 9), activestyle="none")
-        self.plist.pack(side="left", fill="y", padx=(0, 4))
-        self.out = tk.Text(body, height=12, font=("Monospace", 9), wrap="none")
-        ys = ttk.Scrollbar(body, orient="vertical", command=self.out.yview)
+        self.plist = tk.Listbox(body, width=46, height=10, font=("Monospace", 9), activestyle="none")
+        body.add(self.plist, weight=1)
+        of2 = ttk.Frame(body)
+        body.add(of2, weight=3)
+        self.out = tk.Text(of2, height=12, font=("Monospace", 9), wrap="none")
+        ys = ttk.Scrollbar(of2, orient="vertical", command=self.out.yview)
         self.out.configure(yscrollcommand=ys.set)
         ys.pack(side="right", fill="y")
         self.out.pack(fill="both", expand=True)
@@ -810,6 +872,13 @@ class App(tk.Tk):
         st(self.b_bfile, boot_ok and rw_ok, None)
         if g and p.bootmode and not self.env_ok("ME7BootTool"):
             reasons.append("Bootmode: ME7BootTool fehlt (siehe Umgebung)")
+        if len(sel) == 1:
+            s0 = sel[0]
+            self.sel_info.config(text=f"Gewaehlt: {s0['id']} '{s0['name']}'"
+                                      + ("" if s0.get("sgo") else "  -  noch keine SGO (erst 'SGO bauen')"))
+        else:
+            self.sel_info.config(text="Gewaehlt: -  (oben einen Stand waehlen)" if not sel else
+                                 f"{len(sel)} Staende gewaehlt (zum Flashen genau einen)")
         self.b_stop.state(["!disabled"] if busy else ["disabled"])
         self.reason.config(text="   |   ".join(dict.fromkeys(reasons)))
 
