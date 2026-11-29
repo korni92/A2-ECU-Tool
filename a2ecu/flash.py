@@ -64,6 +64,7 @@ class VagFlasher:
         self.log = log or Logger()
         self.status = status
         self.poll_timeout = poll_timeout
+        self.erase_sent = False      # ab hier ist der Inhalt im Steuergeraet nicht mehr sicher
 
     # -------------------------------------------------------------- Grundlagen
     def req(self, data, timeout=2.0, what=""):
@@ -129,6 +130,7 @@ class VagFlasher:
             if len(fingerprint) != 6 or not any(fingerprint):
                 raise FlashAbort("Loeschkennung: 6 Byte, nicht alle 0")
             data += list(fingerprint)
+        self.erase_sent = True
         r = self.req(data, timeout=10.0, what="erase")
         if r[:2] != b"\x71\xC4":
             raise FlashAbort(f"Loeschen: Antwort {r.hex(' ')}")

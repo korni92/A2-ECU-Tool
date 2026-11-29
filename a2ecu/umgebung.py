@@ -1,0 +1,104 @@
+"""
+Pruefung der Arbeitsumgebung: was ist installiert, was fehlt, wofuer wird es gebraucht.
+Wird von 'a2tool umgebung' und von der GUI benutzt.
+"""
+import glob
+import grp
+import importlib.util
+import os
+import shutil
+import sys
+from dataclasses import dataclass
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+@dataclass
+class Punkt:
+    name: str
+    status: str        # "ok" | "fehlt" | "warn" | "info"
+    text: str
+    wofuer: str
+    abhilfe: str = ""
+
+
+def _module(name):
+    return importlib.util.find_spec(name) is not None
+
+
+def serial_ports():
+    out = []
+    for p in sorted(glob.glob("/dev/serial/by-id/*")):
+        out.append((os.path.realpath(p), os.path.basename(p)))
+    known = {r for r, _ in out}
+    for p in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*")):
+        if p not in known:
+            out.append((p, os.path.basename(p)))
+    return out
+
+
+def find_boottool(cwd=None):
+    for base in filter(None, (cwd, os.getcwd(), HERE)):
+        p = os.path.join(base, "C167BootTool", "ME7BootTool.py")
+        if os.path.exists(p):
+            return p
+    return None
+
+
+def pruefen(cwd=None):
+    pkt = []
+    v = sys.version_info
+    pkt.append(Punkt("Python", "ok" if v >= (3, 8) else "fehlt", f"{v.major}.{v.minor}.{v.micro}",
+                     "alles", "Python 3.8 oder neuer installieren"))
+    pkt.append(Punkt("pyserial", "ok" if _module("serial") else "fehlt",
+                     "installiert" if _module("serial") else "nicht installiert",
+                     "K-Line (OBD) und Bootmode", "pip install pyserial"))
+    pkt.append(Punkt("tkinter", "ok" if _module("tkinter") else "warn",
+                     "installiert" if _module("tkinter") else "nicht installiert",
+                     "nur fuer die grafische Oberflaeche", "sudo apt install python3-tk"))
+    for fn, zweck in (("med7diag.py", "K-Line-Transport"), ("med7toolbox.py", "Bootmode-Aufruf, Diagnose")):
+        ok = os.path.exists(os.path.join(HERE, fn))
+        pkt.append(Punkt(fn, "ok" if ok else "fehlt", "vorhanden" if ok else "fehlt im Programmordner", zweck,
+                         "aus dem Repository wiederherstellen"))
+    bt = find_boottool(cwd)
+    pkt.append(Punkt("ME7BootTool", "ok" if bt else "warn", bt or "nicht gefunden",
+                     "MED7 Bootmode lesen/schreiben",
+                     "git clone https://github.com/EcuProg7/C167BootTool.git (im Programmordner)"))
+    if bt:
+        drv = os.path.join(os.path.dirname(bt), "Drivers", "FX00Bx_Driver.bin")
+        pkt.append(Punkt("Flash-Treiber", "ok" if os.path.exists(drv) else "fehlt",
+                         "FX00Bx_Driver.bin vorhanden" if os.path.exists(drv) else "Drivers/FX00Bx_Driver.bin fehlt",
+                         "MED7 Bootmode schreiben", "C167BootTool vollstaendig klonen"))
+    m7 = shutil.which("ME7Sum") or shutil.which("me7sum")
+    pkt.append(Punkt("ME7Sum", "ok" if m7 else "warn", m7 or "nicht im PATH",
+                     "Pruefsummen geaenderter MED7-Staende", "ME7Sum bauen und in den PATH legen"))
+    ports = serial_ports()
+    pkt.append(Punkt("Serieller Port", "ok" if ports else "warn",
+                     ", ".join(f"{d} ({n})" for d, n in ports) or "kein USB-Seriell-Adapter gefunden",
+                     "K-Line / KKL-Kabel", "KKL-Kabel einstecken"))
+    try:
+        groups = {grp.getgrgid(g).gr_name for g in os.getgroups()}
+        in_dialout = "dialout" in groups or os.geteuid() == 0
+    except Exception:
+        in_dialout = True
+    pkt.append(Punkt("Gruppe dialout", "ok" if in_dialout else "warn",
+                     "Mitglied" if in_dialout else "nicht Mitglied",
+                     "Zugriff auf /dev/ttyUSB*", "sudo usermod -aG dialout $USER, danach neu anmelden"))
+    for dev, _ in ports:
+        lt = f"/sys/bus/usb-serial/devices/{os.path.basename(dev)}/latency_timer"
+        if os.path.exists(lt):
+            try:
+                val = int(open(lt).read().strip())
+            except (OSError, ValueError):
+                continue
+            writable = os.access(lt, os.W_OK)
+            st = "ok" if val <= 1 or writable else "warn"
+            pkt.append(Punkt(f"FTDI-Latenz {os.path.basename(dev)}", st, f"{val} ms" + ("" if writable else ", nicht beschreibbar"),
+                             "Timing beim Slow Init", f"sudo sh -c 'echo 1 > {lt}'"))
+    return pkt
+
+
+def zusammenfassung(pkt):
+    fehlt = [p for p in pkt if p.status == "fehlt"]
+    warn = [p for p in pkt if p.status == "warn"]
+    return len(fehlt), len(warn)

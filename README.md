@@ -17,6 +17,20 @@ python3 a2tool.py selbsttest --dateien /pfad/zu/sgos      # optional mit echten 
 python3 -m unittest discover -s tests                     # Offline-Tests
 ```
 
+Grafische Oberfläche (Tkinter, unter Debian/Ubuntu `sudo apt install python3-tk`):
+
+```
+python3 a2gui.py
+```
+
+Die Oberfläche prüft jede Eingabe, bevor etwas passiert: Name, Hex-Adressen, Byte-Werte,
+Bereichsgrenzen, Bootbereich und Überschneidungen. Sie zeigt an, welche Programme fehlen
+(Knopf „Umgebung“), sperrt Aktionen, für die etwas fehlt, und nennt den Grund. Flashen und Schreiben
+muss man durch Eintippen von `FLASHEN` bzw. `SCHREIBEN` bestätigen. Ausgeführt wird alles über `a2tool.py`,
+die Protokolle liegen also an derselben Stelle wie bei der Kommandozeile.
+
+Ohne Oberfläche zeigt `python3 a2tool.py umgebung` dasselbe: was installiert ist und was fehlt.
+
 Werkstatt-Ordner: `./werkstatt` (oder `A2ECU_WERKSTATT=/pfad`). Port: `--port` oder `A2ECU_PORT`.
 
 ## Grundsätze (Fallnetz)
@@ -30,7 +44,8 @@ Werkstatt-Ordner: `./werkstatt` (oder `A2ECU_WERKSTATT=/pfad`). Port: `--port` o
    dürfen ihn berühren. Damit bleibt der Bootloader und damit OBD-Flashen immer erhalten.
 5. **Trockenlauf zuerst**: `--trocken` spielt den kompletten Ablauf gegen ein simuliertes Steuergerät durch.
 6. **Alles wird protokolliert**: jede Anfrage und Antwort als JSONL in `protokoll/`, Verlauf in `verlauf.jsonl`,
-   und welcher Stand zuletzt erfolgreich im Steuergerät war. Nach einem Fehlversuch steht dort „UNSICHER“.
+   und welcher Stand zuletzt erfolgreich im Steuergerät war. Bricht ein Versuch nach dem Löschbefehl ab, steht dort
+   „UNSICHER“. Ein Abbruch davor (z.B. keine Verbindung, Login abgelehnt) lässt den Eintrag unverändert.
 
 ## Typische Abläufe
 
@@ -90,6 +105,8 @@ Offen und erst am Steuergerät zu klären:
 ## Dateien
 
 - `a2tool.py`: Kommandozeile
+- `a2gui.py`: grafische Oberfläche (ruft a2tool.py auf)
+- `a2ecu/umgebung.py`: Prüfung der Umgebung (fehlende Programme, Ports, Rechte)
 - `a2ecu/sgo.py`: SGO lesen, schreiben, neu erzeugen; Formate 0x00/0x01/0x11
 - `a2ecu/sa2.py`: SA2-Interpreter (nur gegengeprüfte Befehle) mit Referenzen
 - `a2ecu/flash.py`: VAG-KWP2000-Ablauf (Session, Login, Löschen, Download, Prüfung, Upload)
