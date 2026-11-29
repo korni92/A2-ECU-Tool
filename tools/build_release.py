@@ -4,8 +4,8 @@ Baut die Einzeldatei fuer das aktuelle System (Windows: A2-ECU-Tool.exe, Linux: 
 
   python tools/build_release.py            # braucht: pip install pyinstaller pyserial
 
-Das C167BootTool (GPL-3.0, https://github.com/EcuProg7/C167BootTool) wird in einer festen Version
-geholt und mit seinen Treibern eingebaut, damit auch der Bootmode ohne weitere Dateien geht.
+Das C167BootTool (GPL-3.0, https://github.com/EcuProg7/C167BootTool) liegt in third_party/ und wird mit
+seinen Treibern eingebaut, damit auch der Bootmode ohne weitere Dateien geht.
 Ausgabe in dist/.
 """
 import os
@@ -24,6 +24,10 @@ def run(cmd, **kw):
 
 
 def c167(build):
+    """Mitgeliefertes C167BootTool (third_party/), sonst die feste Version von GitHub."""
+    mit = os.path.join(HERE, "third_party", "C167BootTool")
+    if os.path.exists(os.path.join(mit, "ME7BootTool.py")):
+        return mit
     ziel = os.path.join(build, "C167BootTool")
     if not os.path.exists(os.path.join(ziel, "ME7BootTool.py")):
         shutil.rmtree(ziel, ignore_errors=True)

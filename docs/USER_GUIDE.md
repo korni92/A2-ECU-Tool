@@ -147,7 +147,7 @@ flash, prevents it in the middle of a run, and can force it after a read.
 | Flash aborted during erase/write | Don't panic: the bootloader is intact. Flash again or **Restore original ...**. The log is in `protokoll/`. |
 | Checksum wrong before flashing | Use **Fix checksum ...** (workshop path) or *fix* (expert BIN). |
 | After flashing the ECU stays in the bootloader, flags `0x80` | The ROMSYS check failed at finalizing – wrong checksum in the file. Flash a correct file or the original. |
-| Environment shows something missing | The single-file release has everything built in; from source install `pyserial`/`tkinter` and clone C167BootTool. |
+| Environment shows something missing | The single-file release has everything built in; from source install `pyserial` and `tkinter` (the boot mode tool is included). |
 
 For a K-Line problem, tick **Connection → log every byte (-v)** and keep the output.
 

@@ -36,10 +36,16 @@ def werkstatt_standard():
     return os.environ.get("A2ECU_WERKSTATT") or os.path.join(APP_DIR if FROZEN else os.getcwd(), "werkstatt")
 
 
+MITGELIEFERT = os.path.join(QUELLE, "third_party", "C167BootTool")
+
+
 def boottool_suchen(name="ME7BootTool.py"):
-    """C167BootTool: zuerst neben dem Programm/im Arbeitsordner (austauschbar), dann mitgeliefert."""
-    for base in dict.fromkeys((APP_DIR, os.getcwd(), QUELLE, BUNDLE)):
-        p = os.path.join(base, "C167BootTool", name)
+    """C167BootTool: zuerst ein eigener Ordner C167BootTool/ neben dem Programm/im Arbeitsordner
+    (austauschbar), dann das mitgelieferte (Repository: third_party/, Einzeldatei: Bundle)."""
+    orte = [os.path.join(b, "C167BootTool") for b in dict.fromkeys((APP_DIR, os.getcwd(), QUELLE))]
+    orte += [MITGELIEFERT, os.path.join(BUNDLE, "C167BootTool")]
+    for ort in orte:
+        p = os.path.join(ort, name)
         if os.path.exists(p):
             return p
     return None

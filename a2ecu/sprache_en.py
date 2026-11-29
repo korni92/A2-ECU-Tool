@@ -561,8 +561,8 @@ AUSGABE = [
     ("Lesen fehlgeschlagen", "Reading failed"),
     ("Datei als Stand {} '{}' abgelegt (SHA {})", "File stored as version {} '{}' (SHA {})"),
     ("Datei entspricht schon Stand {} '{}' - wird verwendet", "File already matches version {} '{}' - using it"),
-    ("ME7BootTool.py nicht gefunden (git clone https://github.com/EcuProg7/C167BootTool.git)",
-     "ME7BootTool.py not found (git clone https://github.com/EcuProg7/C167BootTool.git)"),
+    ("ME7BootTool.py nicht gefunden (third_party/C167BootTool fehlt - aus dem Repository wiederherstellen)",
+     "ME7BootTool.py not found (third_party/C167BootTool is missing - restore it from the repository)"),
     ("Hinweis: FTDI-Latency-Timer von {} steht auf {} ms. Geraete-Manager -> Anschluesse -> {} -> Eigenschaften -> "
      "Anschlusseinstellungen -> Erweitert -> Wartezeit (Latency Timer) = 1 ms",
      "Note: FTDI latency timer of {} is {} ms. Device Manager -> Ports -> {} -> Properties -> Port Settings -> "
@@ -604,7 +604,8 @@ UMGEBUNG = [
     ("FX00Bx_Driver.bin vorhanden", "FX00Bx_Driver.bin present"),
     ("Drivers/FX00Bx_Driver.bin fehlt", "Drivers/FX00Bx_Driver.bin missing"),
     ("MED7 Bootmode schreiben", "MED7 boot mode writing"),
-    ("C167BootTool vollstaendig klonen", "clone C167BootTool completely"),
+    ("third_party/C167BootTool vollstaendig wiederherstellen", "restore third_party/C167BootTool completely"),
+    ("third_party/C167BootTool aus dem Repository wiederherstellen", "restore third_party/C167BootTool from the repository"),
     ("MED7/ME7-Pruefsummen pruefen (immer) und auf Wunsch korrigieren",
      "check MED7/ME7 checksums (always) and fix on request"),
     ("nicht installiert - nicht noetig", "not installed - not needed"),
