@@ -1,3 +1,18 @@
+### 0.1.2
+- **Magneti Marelli 4MV: diagnostics work** – proven in a car (A2 1.4 BBY, 036906034CA 5949): identification,
+  read and clear fault memory. What the 4MV needed (found in its application code and car logs):
+  - K-Line: it answers the first init with KWP1281 (keys `01 8A`, ~9800 baud) and only switches to KWP2000
+    (keys `6B 8F`, 10400 baud) when the next init comes 1–4 s after a KWP1281 session. The tool does this
+    automatically; *Diagnosis → Find baud rate* measures both rates if a car behaves differently.
+  - KWP2000 header with target/source address (keys `6B 8F`), target address `0x10`.
+  - Gaps between response bytes (long answers were cut off before).
+  - ISO forms of the fault memory services: `18 02 FF 00` (read) and `14 FF 00` (clear). Negative responses
+    carry a wrong service number; they are now accepted.
+  - Fault codes are the 5-digit VAG numbers (e.g. `VAG 18043 (P1635)`), no longer shown as SAE "C…" codes.
+- MED7 unchanged (same requests as before; the new forms are only tried when the old ones fail).
+- Linux single file: fontconfig warnings at start fixed, headings in the normal font.
+- **4MV flash read/write over OBD: still to be tested** (test ECU on its way).
+
 ### 0.1.1
 - **Linux single file:** opening the K-Line port failed with `termios.error: (22, 'Invalid argument')` on newer
   distributions (the 10400 baud rate was rejected). The port is now opened at 9600 baud and switched to 10400
