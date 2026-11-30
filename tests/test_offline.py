@@ -790,6 +790,25 @@ class TestKwp2000Langsam(unittest.TestCase):
         self.assertEqual(k.read_dtcs(), [(0x4071, 0x24)])
         self.assertEqual(gefragt[1], bytes([0x18, 0x02, 0xFF, 0x00]))     # MED7 zuerst 18 00 00 00
 
+    def test_loeschen_varianten(self):
+        import med7diag as d
+        from a2ecu import kline
+        gefragt = []
+        k = kline.Kwp(self.Link(b"", 0), lambda *a: None, addressed=True)
+
+        def req(data, timeout=1.0):
+            gefragt.append(bytes(data))
+            if data[1] != 0xFF:
+                raise d.NegativeResponse(0x14, 0x12)
+            return bytes([0x54, 0xFF, 0x00])
+        k.request = req
+        k.clear_dtcs()
+        self.assertEqual(gefragt, [bytes([0x14, 0xFF, 0x00])])           # 4MV
+        gefragt.clear()
+        k.addressed = False
+        k.clear_dtcs()
+        self.assertEqual(gefragt, [bytes([0x14, 0x00, 0x00]), bytes([0x14, 0xFF, 0x00])])  # MED7 zuerst wie bisher
+
     def test_7f_mit_falscher_sid_und_vag_nummer(self):
         import med7diag as d
         from a2ecu import kline

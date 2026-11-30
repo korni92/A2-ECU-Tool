@@ -805,6 +805,8 @@ def kline_verbindung(g, a, **kw):
         bauds = list(p.kline_bauds)
         m = g.meta.get("kline_baud")
         m = tuple(m) if isinstance(m, list) else m
+        if m and not isinstance(m, tuple) and any(isinstance(x, (tuple, list)) for x in bauds):
+            m = None                         # alte Einzelrate bei der 4MV (siehe merken) nicht vorziehen
         if m:
             if m in bauds:
                 bauds.remove(m)
@@ -813,6 +815,13 @@ def kline_verbindung(g, a, **kw):
     def merken(b):
         alt = g.meta.get("kline_baud")
         alt = tuple(alt) if isinstance(alt, list) else alt
+        if isinstance(b, list):
+            b = tuple(b)
+        paar = any(isinstance(x, (tuple, list)) for x in bauds)
+        if paar and not isinstance(b, tuple):
+            # 4MV: eine einzelne Rate klappt nur kurz nach einer KWP1281-Sitzung (Zeitfenster 1-4 s);
+            # gemerkt wuerde sie beim naechsten Mal zuerst versucht und scheitern -> Paar bleibt vorn
+            return
         if len(bauds) > 1 and alt != b:                         # nur wenn wirklich gesucht wurde
             g.meta["kline_baud"] = b
             g.save()
