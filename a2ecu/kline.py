@@ -30,7 +30,22 @@ def protocol_of(kb1, kb2):
     return _protocol_of_med7diag(kb1, kb2)
 
 
-diag.protocol_of = protocol_of          # med7diag.connect/try_init schlagen es zur Laufzeit nach
+diag.protocol_of = protocol_of
+
+_dtc_name_med7diag = diag.dtc_name
+
+
+def dtc_name(code):
+    """MED7 liefert SAE-Codes (P0300 -> 0x0300, VAG = 16384 + Ziffern). Die 4MV liefert direkt die
+    fuenfstellige VAG-Nummer binaer (0x467B = 18043 = P1635); als SAE gelesen ergaebe das 'C067B'."""
+    if 16384 <= code <= 18431 and code >> 14 == 1:
+        rest = code - 16384
+        p = f"P0{rest:03d}" if rest < 1024 else f"P1{rest - 1024:03d}"
+        return f"VAG {code} ({p})"
+    return _dtc_name_med7diag(code)
+
+
+diag.dtc_name = dtc_name          # med7diag.connect/try_init schlagen es zur Laufzeit nach
 
 
 def braucht_adresskopf(kb1):
@@ -190,11 +205,38 @@ class Kwp(diag.KWP2000):
         self.last_rx = time.monotonic()
         return bytes(data)
 
+    def request(self, data, timeout=1.0):
+        """4MV (Kopf mit Adressen): negative Antworten tragen dort teils eine falsche SID
+        (18 00 00 00 -> 7F 10 12). Da nur eine Anfrage unterwegs ist, gilt jedes 7F als Antwort."""
+        if not self.addressed:
+            return super().request(data, timeout)
+        data = bytes(data)
+        sid = data[0]
+        diag.sleep_until(self.last_rx + self.P3_MIN)
+        self.link.write(self.frame(data))
+        while True:
+            resp = self.receive(timeout)
+            if resp is None:
+                raise diag.NoResponse(f"Keine Antwort auf 0x{sid:02X}")
+            if len(resp) >= 3 and resp[0] == 0x7F:
+                if resp[2] == 0x78 and resp[1] == sid:
+                    timeout = 5.0
+                    continue
+                if resp[1] != sid:
+                    self.trace("WARN", f"Negative Antwort mit SID 0x{resp[1]:02X} statt 0x{sid:02X}")
+                raise diag.NegativeResponse(sid, resp[2])
+            if resp and resp[0] == (sid | 0x40):
+                return resp
+            self.trace("WARN", f"Unerwartete Antwort ignoriert: {diag.hexs(resp)}")
+
     def read_dtcs(self):
         """Wie med7diag (18 00 00 00, MED7/NefMoto); antwortet das Steuergeraet darauf nicht oder lehnt ab,
         die bei VAG-KWP2000 ueblichen Varianten (18 02 FF 00 = alle Status/Gruppen, 18 00 FF 00)."""
         fehler = None
-        for anfrage in ([0x18, 0x00, 0x00, 0x00], [0x18, 0x02, 0xFF, 0x00], [0x18, 0x00, 0xFF, 0x00]):
+        varianten = [[0x18, 0x00, 0x00, 0x00], [0x18, 0x02, 0xFF, 0x00], [0x18, 0x00, 0xFF, 0x00]]
+        if self.addressed:          # 4MV: 18 00 00 00 -> "7F 10 12", 18 02 FF 00 geht (im Auto belegt)
+            varianten.insert(0, varianten.pop(1))
+        for anfrage in varianten:
             try:
                 resp = self.request(anfrage, timeout=1.5)
             except (diag.NoResponse, diag.NegativeResponse) as e:

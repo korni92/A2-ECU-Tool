@@ -784,7 +784,22 @@ class TestKwp2000Langsam(unittest.TestCase):
             return bytes([0x58, 0x01, 0x40, 0x71, 0x24])
         k.request = req
         self.assertEqual(k.read_dtcs(), [(0x4071, 0x24)])
-        self.assertEqual(gefragt[1], bytes([0x18, 0x02, 0xFF, 0x00]))
+        self.assertEqual(gefragt, [bytes([0x18, 0x02, 0xFF, 0x00])])      # 4MV: gleich die passende
+        gefragt.clear()
+        k.addressed = False
+        self.assertEqual(k.read_dtcs(), [(0x4071, 0x24)])
+        self.assertEqual(gefragt[1], bytes([0x18, 0x02, 0xFF, 0x00]))     # MED7 zuerst 18 00 00 00
+
+    def test_7f_mit_falscher_sid_und_vag_nummer(self):
+        import med7diag as d
+        from a2ecu import kline
+        link = self.Link(self.antwort(bytes([0x7F, 0x10, 0x12])), 0.001)  # 4MV auf 18 00 00 00
+        k = kline.Kwp(link, lambda *a: None, addressed=True)
+        with self.assertRaises(d.NegativeResponse) as e:
+            k.request([0x18, 0x00, 0x00, 0x00])
+        self.assertEqual((e.exception.sid, e.exception.nrc), (0x18, 0x12))
+        self.assertEqual(d.dtc_name(0x467B), "VAG 18043 (P1635)")         # 4MV
+        self.assertEqual(d.dtc_name(0x0300), "P0300 / VAG 16684")          # MED7 unveraendert
 
 
 class TestKwp2000Adresskopf(unittest.TestCase):
