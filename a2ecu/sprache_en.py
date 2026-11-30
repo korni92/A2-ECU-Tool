@@ -415,6 +415,16 @@ AUSGABE = [
     ("Kein Sync-Byte 0x55 auf Adresse 0x{}", "No sync byte 0x55 on address 0x{}"),
     ("keine Verbindung: {}", "no connection: {}"),
     ("Baudrate {} ...", "Baud rate {} ..."),
+    ("Baudsuche auf Adresse 0x{}: {}-{} Baud in {}er-Schritten ({} Versuche, ca. {} s). Zuendung an, Motor aus.",
+     "Baud rate scan on address 0x{}: {}-{} baud in steps of {} ({} attempts, approx. {} s). Ignition on, engine off."),
+    ("Bei keiner Rate kam 0x55 mit Keybytes an. Antwortet das Steuergeraet ueberhaupt (Bytes oben)? Dann ist eher "
+     "das Signal gestoert (Kabel, andere Teilnehmer auf der K-Line) als die Baudrate.",
+     "No rate gave 0x55 with key bytes. Does the ECU answer at all (bytes above)? Then the signal is more likely "
+     "disturbed (cable, other devices on the K-Line) than the baud rate wrong."),
+    ("Sync 55 mit Keybytes bei {} Baud -> verwendet: {} Baud", "Sync 55 with key bytes at {} baud -> using: {} baud"),
+    ("Baudrate suchen (K-Line, roh)", "Scan baud rate (K-Line, raw)"),
+    ("findet die K-Line-Baudrate des Steuergeraets (z.B. 4MV), ca. 1 min",
+     "finds the ECU's K-Line baud rate (e.g. 4MV), approx. 1 min"),
     ("K-Line: {} Baud (fuer dieses Steuergeraet gemerkt)", "K-Line: {} baud (remembered for this ECU)"),
     ("KWP2000 nicht verfuegbar (laeuft der Motor?){}", "KWP2000 not available (is the engine running?){}"),
     ("; KWP1281-Ident: {}", "; KWP1281 ident: {}"),

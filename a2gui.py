@@ -760,6 +760,8 @@ class App(tk.Tk):
         self.b_clr = zeile(dg, 2, "Fehlerspeicher loeschen ...", self.diag_clear, "zeigt vorher und nachher")
         self.b_eep = zeile(dg, 3, "EEPROM lesen (OBD)", lambda: self.diag("eeprom"),
                            "MED7: Spiegel 0x600000, verweigerte Seiten aus der RAM-Kopie; vollstaendig nur im Bootmode")
+        self.b_baud = zeile(dg, 4, "Baudrate suchen (K-Line, roh)", lambda: self.diag("baudsuche"),
+                            "findet die K-Line-Baudrate des Steuergeraets (z.B. 4MV), ca. 1 min")
 
         # ---- Reiter 2: Sichern
         t = tab("Lesen / Sichern")
@@ -1032,7 +1034,7 @@ class App(tk.Tk):
         st(self.b_bread, boot_ok, None)
         st(self.b_beread, boot_ok and bool(p.boot_eeprom_cs), None)
         st(self.b_bewrite, boot_ok and bool(p.boot_eeprom_cs), None)
-        for b in (self.b_ident, self.b_dtc, self.b_clr):
+        for b in (self.b_ident, self.b_dtc, self.b_clr, self.b_baud):
             st(b, g and hw, None)
         st(self.b_eep, g and hw and p.key in ("med7", "me7"), None)
         st(self.c_erzw, bool(g and p.abschluss_c5), None)
