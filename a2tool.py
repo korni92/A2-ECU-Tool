@@ -804,16 +804,20 @@ def kline_verbindung(g, a, **kw):
     else:
         bauds = list(p.kline_bauds)
         m = g.meta.get("kline_baud")
+        m = tuple(m) if isinstance(m, list) else m
         if m:
             if m in bauds:
                 bauds.remove(m)
             bauds.insert(0, m)               # auch eine per Baudsuche gefundene krumme Rate
 
     def merken(b):
-        if len(bauds) > 1 and g.meta.get("kline_baud") != b:   # nur wenn wirklich gesucht wurde
+        alt = g.meta.get("kline_baud")
+        alt = tuple(alt) if isinstance(alt, list) else alt
+        if len(bauds) > 1 and alt != b:                         # nur wenn wirklich gesucht wurde
             g.meta["kline_baud"] = b
             g.save()
-            ok(f"K-Line: {b} Baud (fuer dieses Steuergeraet gemerkt)")
+            ok(f"K-Line: {'/'.join(map(str, b)) if isinstance(b, tuple) else b} Baud "
+               "(fuer dieses Steuergeraet gemerkt)")
     return kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say, bauds=bauds,
                             merken=merken, **kw)
 
