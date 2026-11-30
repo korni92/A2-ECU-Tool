@@ -739,6 +739,54 @@ class TestBaudFolge(unittest.TestCase):
             os.close(m)
 
 
+class TestKwp2000Langsam(unittest.TestCase):
+    """4MV: Bytes mit Pausen -> lange Antworten duerfen nicht abgeschnitten werden; 0x18-Varianten."""
+
+    class Link:
+        def __init__(self, daten, je_byte):
+            self.daten, self.je_byte, self.zeiten = bytearray(daten), je_byte, []
+            self.gesendet = []
+
+        def read_byte(self, timeout):
+            b = self.read(1, timeout)
+            return b[0] if b else None
+
+        def read(self, n, timeout):
+            self.zeiten.append((n, timeout))
+            k = min(n, len(self.daten), int(timeout / self.je_byte) if self.je_byte else n)
+            out = bytes(self.daten[:k]); del self.daten[:k]
+            return out
+
+        def write(self, data):
+            self.gesendet.append(bytes(data))
+
+    def antwort(self, nutz):
+        msg = bytes([0x80 | len(nutz), 0xF1, 0x10]) + bytes(nutz)
+        return msg + bytes([sum(msg) & 0xFF])
+
+    def test_lange_antwort_mit_pausen(self):
+        from a2ecu import kline
+        nutz = bytes([0x5A, 0x9B]) + b"036906034CA 5949" + bytes(30)
+        link = self.Link(self.antwort(nutz), 0.004)          # 4 ms je Byte wie im Auto
+        k = kline.Kwp(link, lambda *a: None, addressed=True)
+        self.assertEqual(k.receive(1.0), nutz)
+
+    def test_fehlerspeicher_varianten(self):
+        import med7diag as d
+        from a2ecu import kline
+        gefragt = []
+        k = kline.Kwp(self.Link(b"", 0), lambda *a: None, addressed=True)
+
+        def req(data, timeout=1.0):
+            gefragt.append(bytes(data))
+            if data[1] == 0x00 and data[2] == 0x00:
+                raise d.NoResponse("Keine Antwort auf 0x18")
+            return bytes([0x58, 0x01, 0x40, 0x71, 0x24])
+        k.request = req
+        self.assertEqual(k.read_dtcs(), [(0x4071, 0x24)])
+        self.assertEqual(gefragt[1], bytes([0x18, 0x02, 0xFF, 0x00]))
+
+
 class TestKwp2000Adresskopf(unittest.TestCase):
     def test_keys_6b_8f_und_zieladresse(self):
         import med7diag as d

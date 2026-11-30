@@ -158,6 +158,62 @@ class Kwp(diag.KWP2000):
         super().__init__(link, trace)
         self.addressed, self.target, self.source = addressed, target, source
 
+    P1_MAX = 0.020          # ISO 14230: Pause zwischen zwei Bytes einer Antwort bis 20 ms (4MV nutzt das aus)
+
+    def receive(self, timeout):
+        """Wie med7diag, aber Datenteil mit ISO-P1-Zeiten: die 4MV sendet ihre Bytes mit Pausen, lange
+        Antworten (z.B. 1A 9B, 48 Byte) kamen mit med7diags 0,1 s + 2 ms/Byte abgeschnitten an."""
+        fmt = self.link.read_byte(timeout)
+        if fmt is None:
+            return None
+        hdr = bytearray([fmt])
+        mode = fmt & 0xC0
+        n_addr = 2 if mode in (0x80, 0xC0) else 1 if mode == 0x40 else 0
+        if n_addr:
+            addr = self.link.read(n_addr, 0.05 + n_addr * self.P1_MAX)
+            if len(addr) != n_addr:
+                raise diag.LinkError("Header unvollstaendig")
+            hdr += addr
+        length = fmt & 0x3F
+        if length == 0:
+            lb = self.link.read(1, 0.05 + self.P1_MAX)
+            if len(lb) != 1:
+                raise diag.LinkError("Laengenbyte fehlt")
+            hdr += lb
+            length = lb[0]
+        rest = self.link.read(length + 1, 0.1 + (length + 1) * (self.P1_MAX + 0.0011))
+        if len(rest) != length + 1:
+            raise diag.LinkError(f"Antwort unvollstaendig: {diag.hexs(hdr + rest)}")
+        data, cs = rest[:-1], rest[-1]
+        if (sum(hdr) + sum(data)) & 0xFF != cs:
+            raise diag.LinkError(f"Pruefsummenfehler: {diag.hexs(hdr + rest)}")
+        self.last_rx = time.monotonic()
+        return bytes(data)
+
+    def read_dtcs(self):
+        """Wie med7diag (18 00 00 00, MED7/NefMoto); antwortet das Steuergeraet darauf nicht oder lehnt ab,
+        die bei VAG-KWP2000 ueblichen Varianten (18 02 FF 00 = alle Status/Gruppen, 18 00 FF 00)."""
+        fehler = None
+        for anfrage in ([0x18, 0x00, 0x00, 0x00], [0x18, 0x02, 0xFF, 0x00], [0x18, 0x00, 0xFF, 0x00]):
+            try:
+                resp = self.request(anfrage, timeout=1.5)
+            except (diag.NoResponse, diag.NegativeResponse) as e:
+                fehler = e
+                self.trace("INFO", f"Fehlerspeicher mit {diag.hexs(bytes(anfrage))}: {e}")
+                time.sleep(0.1)
+                continue
+            if len(resp) < 2:
+                return []
+            count = resp[1]
+            raw = bytearray(resp[2:])
+            while len(raw) // 3 < count:
+                more = self.receive_more(0x18)
+                if more is None:
+                    break
+                raw += more[1:]
+            return [(raw[i] << 8 | raw[i + 1], raw[i + 2]) for i in range(0, len(raw) - 2, 3)]
+        raise fehler
+
     def frame(self, data):
         data = bytes(data)
         if not self.addressed:
