@@ -849,16 +849,24 @@ def _baudsuche(g, a):
                 + (f"<- Sync 55, Keys {roh[1]:02X} {roh[2]:02X} ({proto})" if gut else ""))
     finally:
         link.close()
-    gute = [e for e in ergebnis if e[2] and e[3] in ("KWP2000", "KWP1281")] or [e for e in ergebnis if e[2]]
-    if not gute:
+    def mitte(proto):
+        r = [e[0] for e in ergebnis if e[2] and e[3] == proto]
+        return (r[len(r) // 2], r) if r else (None, [])
+    r1, l1 = mitte("KWP1281")
+    r2, l2 = mitte("KWP2000")
+    for proto, r, lst in (("KWP1281", r1, l1), ("KWP2000", r2, l2)):
+        if r:
+            ok(f"{proto}: Sync 55 mit Keybytes bei {', '.join(map(str, lst))} Baud -> {r} Baud")
+    if not (r1 or r2):
         warn("Bei keiner Rate kam 0x55 mit Keybytes an. Antwortet das Steuergeraet ueberhaupt (Bytes oben)? "
              "Dann ist eher das Signal gestoert (Kabel, andere Teilnehmer auf der K-Line) als die Baudrate.")
         return 1
-    mitte = gute[len(gute) // 2][0]
-    ok(f"Sync 55 mit Keybytes bei {', '.join(str(e[0]) for e in gute)} Baud -> verwendet: {mitte} Baud")
-    g.meta["kline_baud"] = mitte
+    # beide gefunden: erste Init KWP1281, zweite (Umschaltung) KWP2000
+    wahl = [r1, r2] if (r1 and r2) else (r1 or r2)
+    g.meta["kline_baud"] = wahl
     g.save()
-    ok(f"K-Line: {mitte} Baud (fuer dieses Steuergeraet gemerkt)")
+    ok(f"K-Line: {'/'.join(map(str, wahl)) if isinstance(wahl, list) else wahl} Baud "
+       "(fuer dieses Steuergeraet gemerkt)")
     return 0
 
 

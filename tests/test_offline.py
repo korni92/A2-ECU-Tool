@@ -737,3 +737,32 @@ class TestBaudFolge(unittest.TestCase):
         finally:
             d.connect = alt
             os.close(m)
+
+
+class TestKwp2000Adresskopf(unittest.TestCase):
+    def test_keys_6b_8f_und_zieladresse(self):
+        import med7diag as d
+        from a2ecu import kline
+        self.assertEqual(d.protocol_of(0x6B, 0x8F), "KWP2000")       # 4MV
+        self.assertEqual(d.protocol_of(0xEF, 0x8F), "KWP2000")       # MED7
+        self.assertEqual(d.protocol_of(0x01, 0x8A), "KWP1281")
+        self.assertTrue(kline.braucht_adresskopf(0x6B))
+        self.assertFalse(kline.braucht_adresskopf(0xEF))
+        gefragt = []
+        alt = kline.Kwp.request
+
+        def req(self, data, timeout=1.0):
+            gefragt.append(self.target)
+            if self.target != 0x10:
+                raise d.NoResponse("Keine Antwort auf 0x3E")
+            raise d.NegativeResponse(0x3E, 0x11)                     # Antwort = Adresse stimmt
+        kline.Kwp.request = req
+        try:
+            c = kline.Connection("x", (0x01,), status=lambda t: None)
+            c.link = object()
+            k = c._kwp_mit_kopf((0x6B, 0x8F))
+            self.assertTrue(k.addressed)
+            self.assertEqual((k.target, c.ziel, gefragt), (0x10, 0x10, [0x01, 0x10]))
+            self.assertFalse(c._kwp_mit_kopf((0xEF, 0x8F)).addressed)  # MED7 unveraendert
+        finally:
+            kline.Kwp.request = alt
