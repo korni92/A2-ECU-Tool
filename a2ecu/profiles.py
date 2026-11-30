@@ -96,6 +96,12 @@ PROFILES = {
             "Antwort 74 FB.",
             "  36: Strom wie in der SGO: Text bis 0x1A, Versionsbyte 01, BCB-Token XOR 'GEHEIM'; "
             "7F 36 78 waehrend der Verarbeitung.",
+            "  36-Parser (Zustandsautomat ab 0x98A0, Zustand in [9B36]): 1 = Text ueberspringen, jedes Byte "
+            "nur mit 0x1A verglichen (Inhalt von [SOURCE]/[CHECKSUM]/[START_ADDRESS] wird NICHT gelesen); "
+            "2 = Versionsbyte muss 01 sein; 3/4 = BCB-Token (Typ in Bit 15-14, Laenge 14 Bit), entschluesselt "
+            "mit GEHEIM (0x18B6); Endtoken C0: die 24-Bit-Summe wird nur entschluesselt, nicht geprueft; "
+            "Daten wortweise geschrieben: Adresse muss im 34-Bereich liegen und das Flash-Wort muss "
+            "programmierbar sein (nur 1->0, sonst Fehler E270 = 1). Geprueft wird erst mit 31 C5 (CRC32).",
             "  31 C5: genau 10 Byte = Start(3) Ende(3) Summe(2); Summe = untere 16 Bit CRC32.",
             "Am Geraet erprobt (29.11.2026, Protokoll 20261129_173341_obd_flashen.jsonl): Login, "
             "Loeschen 0x810000-0x81FFFF ~1 s und 0x820000-0x8FFFFF ~8 s (dazwischen 7F 33 23), "
