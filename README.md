@@ -8,6 +8,9 @@ checksums that are always checked, dry runs against a simulated ECU, and a logge
 |---|---|---|---|---|
 | **Bosch MED7.5.11** | A2 1.6 FSI (BAD) | **proven** | **proven on a test ECU** (SGO and complete BIN) | flash + EEPROM read/write, proven |
 | **Magneti Marelli 4MV** | A2 1.4 (BBY) | implemented | implemented from the disassembled bootloader – **hardware tests pending** | – |
+
+4MV diagnostics (identification, read/clear fault memory) are **proven in a car**; flash read/write over OBD
+still has to be tested.
 | Bosch ME7.1.1 | reference only | – | – | – |
 
 The user interface and all output are available in **English and German** (selector at the top right).
@@ -55,7 +58,8 @@ Without arguments the file opens the graphical interface. With arguments it is t
 
 Top: ECU, serial port, *Connection* options (KWP header, byte log, K-Line baud rate), language, *Environment*
 (what is installed, what is missing). The K-Line baud rate is found automatically where the profile allows it
-(4MV: 10400 … 1200 baud) and remembered per ECU.
+(4MV: KWP1281 at ~9800 baud, then KWP2000 at 10400; *Diagnosis → Find baud rate* if that fails) and remembered
+per ECU.
 Below: the selected ECU, whether a **way back** exists (an original flash), and what was flashed last.
 
 | Tab | What it is for |
