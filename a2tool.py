@@ -803,9 +803,10 @@ def kline_verbindung(g, a, **kw):
     else:
         bauds = list(p.kline_bauds)
         m = g.meta.get("kline_baud")
-        if m in bauds:
-            bauds.remove(m)
-            bauds.insert(0, m)
+        if m:
+            if m in bauds:
+                bauds.remove(m)
+            bauds.insert(0, m)               # auch eine per Baudsuche gefundene krumme Rate
 
     def merken(b):
         if g.meta.get("kline_baud") != b:
@@ -816,11 +817,53 @@ def kline_verbindung(g, a, **kw):
                             merken=merken, **kw)
 
 
+def _baudsuche(g, a):
+    """Feinsuche: je Rate nur 5-Baud-Adresse senden und die Antwort roh aufzeichnen (kein Handshake).
+    Sucht die Rate, bei der 0x55 und gueltige Keybytes ankommen."""
+    import med7diag as d
+    from a2ecu import kline
+    p = g.profile
+    adr = int(a.adresse, 0) if a.adresse else p.kline_addresses[0]
+    von, bis, schritt = (int(x) for x in a.bereich.split(":"))
+    raten = list(range(von, bis + 1, schritt))
+    say(f"  Baudsuche auf Adresse 0x{adr:02X}: {von}-{bis} Baud in {schritt}er-Schritten "
+        f"({len(raten)} Versuche, ca. {len(raten) * 5} s). Zuendung an, Motor aus.")
+    trace = d.Trace(a.verbose)
+    link = kline.make_link(port_of(a), trace)
+    ergebnis = []
+    try:
+        for r in raten:
+            time.sleep(d.IDLE_BEFORE_INIT)
+            link.ziel_baud = r
+            d.send_5baud(link, adr)
+            roh = link.read(16, 0.9)
+            gut = len(roh) >= 3 and roh[0] == 0x55
+            proto = d.protocol_of(roh[1], roh[2]) if gut else ""
+            ergebnis.append((r, roh, gut, proto))
+            say(f"  {r:6d} Baud: {d.hexs(roh) if roh else '-':<24} "
+                + (f"<- Sync 55, Keys {roh[1]:02X} {roh[2]:02X} ({proto})" if gut else ""))
+    finally:
+        link.close()
+    gute = [e for e in ergebnis if e[2] and e[3] in ("KWP2000", "KWP1281")] or [e for e in ergebnis if e[2]]
+    if not gute:
+        warn("Bei keiner Rate kam 0x55 mit Keybytes an. Antwortet das Steuergeraet ueberhaupt (Bytes oben)? "
+             "Dann ist eher das Signal gestoert (Kabel, andere Teilnehmer auf der K-Line) als die Baudrate.")
+        return 1
+    mitte = gute[len(gute) // 2][0]
+    ok(f"Sync 55 mit Keybytes bei {', '.join(str(e[0]) for e in gute)} Baud -> verwendet: {mitte} Baud")
+    g.meta["kline_baud"] = mitte
+    g.save()
+    ok(f"K-Line: {mitte} Baud (fuer dieses Steuergeraet gemerkt)")
+    return 0
+
+
 def cmd_diag(a):
     import med7diag as d
     from a2ecu import kline
     g = Geraet(ROOT, a.name)
     p = g.profile
+    if a.aktion == "baudsuche":
+        return _baudsuche(g, a)
     with kline_verbindung(g, a) as c:
         ok(f"Verbindung: {c.how}")
         k = c.kwp
@@ -1322,7 +1365,9 @@ def build_parser():
     p.set_defaults(fn=cmd_obd)
 
     p = sub.add_parser("diag", help="Identifikation, Fehlerspeicher lesen/loeschen (K-Line)")
-    p.add_argument("aktion", choices=["ident", "fehler", "loeschen", "eeprom"])
+    p.add_argument("aktion", choices=["ident", "fehler", "loeschen", "eeprom", "baudsuche"])
+    p.add_argument("--bereich", default="8600:11400:200", help="baudsuche: von:bis:schritt (Baud)")
+    p.add_argument("--adresse", help="baudsuche: K-Line-Adresse (Standard: erste des Profils)")
     p.add_argument("name")
     conn(p)
     p.add_argument("--ja", action="store_true", help="loeschen ohne Rueckfrage")
