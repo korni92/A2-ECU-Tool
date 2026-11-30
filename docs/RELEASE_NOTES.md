@@ -1,7 +1,8 @@
 ### 0.1.1
 - **Linux single file:** opening the K-Line port failed with `termios.error: (22, 'Invalid argument')` on newer
   distributions (the 10400 baud rate was rejected). The port is now opened at 9600 baud and switched to 10400
-  directly via `TCSETS2` when that happens.
+  directly via `TCSETS2` when that happens. Proven in a car with a MED7.5.11 (identification, KWP1281 → KWP2000
+  with the engine running).
 - Boot mode tool (C167BootTool, GPL-3.0) now included in the repository (`third_party/`); running from source
   needs no extra clone.
 - Port errors are shown as a message instead of a traceback.
