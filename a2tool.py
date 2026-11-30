@@ -809,7 +809,7 @@ def kline_verbindung(g, a, **kw):
             bauds.insert(0, m)               # auch eine per Baudsuche gefundene krumme Rate
 
     def merken(b):
-        if g.meta.get("kline_baud") != b:
+        if len(bauds) > 1 and g.meta.get("kline_baud") != b:   # nur wenn wirklich gesucht wurde
             g.meta["kline_baud"] = b
             g.save()
             ok(f"K-Line: {b} Baud (fuer dieses Steuergeraet gemerkt)")
