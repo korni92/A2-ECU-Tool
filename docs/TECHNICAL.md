@@ -209,6 +209,9 @@ can set them (*Write EEPROM → change flash status*): both copies and their pag
 
 C167 bootstrap loader: pin 24 of the flash chip to ground via 1 kΩ while switching power on, held until the
 first boot mode action has connected; afterwards several actions work in a row until the ECU restarts.
+
+<img width="2759" height="2783" alt="med7_bootmode" src="https://github.com/user-attachments/assets/ebb657aa-fd8b-4e60-877f-628a5028d4f1" />
+
 ME7BootTool (from C167BootTool, GPL-3.0, included) loads Minimon into RAM and then:
 
 - reads/writes the external flash (`-readextflash` / `-writeextflash`, AM29F800BB bottom boot) – always the
