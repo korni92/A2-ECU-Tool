@@ -3,7 +3,7 @@
   read and clear fault memory. What the 4MV needed (found in its application code and car logs):
   - K-Line: it answers the first init with KWP1281 (keys `01 8A`, ~9800 baud) and only switches to KWP2000
     (keys `6B 8F`, 10400 baud) when the next init comes 1–4 s after a KWP1281 session. The tool does this
-    automatically; *Diagnosis → Find baud rate* measures both rates if a car behaves differently.
+    automatically; *Diagnostics → Scan baud rate* measures both rates if a car behaves differently.
   - KWP2000 header with target/source address (keys `6B 8F`), target address `0x10`.
   - Gaps between response bytes (long answers were cut off before).
   - ISO forms of the fault memory services: `18 02 FF 00` (read) and `14 FF 00` (clear). Negative responses

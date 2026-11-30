@@ -2,6 +2,11 @@
 
 Step by step through the common jobs with the graphical interface. Button names are those of the English
 interface (language selector at the top right). The command line equivalent is given where useful.
+How things work inside (K-Line, bootloaders, MED7 vs 4MV): [TECHNICAL.md](TECHNICAL.md).
+
+**State per ECU:** MED7.5.11 – everything below is proven on a test ECU. 4MV – identification and fault memory
+are proven in a car; reading and flashing over OBD are implemented but **not yet tested** – only try them on a
+spare ECU with a clip backup of flash and EEPROM.
 
 - [1. First start](#1-first-start)
 - [2. Identification and fault memory](#2-identification-and-fault-memory)
@@ -35,10 +40,17 @@ The status lines below the toolbar tell you what is possible right now and why a
 
 Tab **Diagnostics** – ignition on. These use the normal diagnostic session: no bootloader login, no counters.
 
-- **Identification**: part number and software version (e.g. `036906013F  4628 | MED7.5.11`), Bosch hardware
-  and software number and, for MED7, the [flash status](#8-flash-status-explained-med7).
+Connecting takes about 10 s: both ECUs first answer with the old KWP1281 protocol (the tool reads its
+identification on the way), then the tool initializes again and gets KWP2000.
+
+- **Identification**: part number and software version.
+  - MED7: e.g. `036906013F  4628 | MED7.5.11`, Bosch hardware and software number and the
+    [flash status](#8-flash-status-explained-med7).
+  - 4MV: e.g. `036906034CA 5949 | MARELLI 4MV`, VIN (empty) and flash status `[00 02 01 01]`. The other lines
+    show *not supported* – the 4MV only knows these three.
 - **Read fault memory** / **Clear fault memory ...** (shows the entries before and after; faults that come back
-  immediately are currently present).
+  immediately are currently present). Codes are shown as SAE code plus VAG number, e.g. `P0300 / VAG 16684`
+  (MED7) or `VAG 18043 (P1635)` (4MV, which reports the VAG number directly).
 - **Read EEPROM (OBD)** (MED7): reads the EEPROM mirror without login. Pages the ECU refuses are filled from its RAM
   copy when their checksum is valid. Complete and authoritative is only the boot mode read.
 
@@ -57,8 +69,8 @@ the CPU. It is normally never touched; this tool does not read it.)
    login counter goes up. Tick **then finalize: clear bit 7** to finalize afterwards (completed programmings +1).
 2. **Read EEPROM (OBD)** in *Diagnostics* for the EEPROM (may miss pages, see above).
 
-**4MV:** **Read flash** via OBD. The EEPROM (95080) can currently only be read with a clip/programmer – import it
-with **Import ...** as an EEPROM original.
+**4MV:** read flash and EEPROM (95080) with a clip/programmer and import both with **Import ...** (flash as
+flash original, EEPROM as EEPROM original). **Read flash** via OBD is implemented but not yet tested on a 4MV.
 
 Keep a copy of the files from `werkstatt/<name>/original/` somewhere safe – but never upload them.
 
@@ -70,7 +82,7 @@ never reused.
 ## 4. Change something and flash it (workshop path)
 
 Tab **Versions & Flashing (OBD)**. Everything here goes as an SGO (the format of official update files); the
-boot area is never touched.
+boot area is never touched. Proven on the MED7; on the 4MV not yet tested.
 
 1. **New version ...**
    - *Base*: the flash original (`o1`) or an existing version.
@@ -151,6 +163,8 @@ flash, prevents it in the middle of a run, and can force it after a read.
 | Problem | What to check |
 |---|---|
 | *No sync byte 0x55 on address …* | Ignition on (wait ~10 s after switching on – the immobilizer check uses the line)? Cable on the right port? FTDI latency 1 ms? Right profile (`4mv` searches several baud rates, `med7` uses 10400)? A rate can be forced under **Connection → K-Line baud rate**. With **log every byte (-v)**: no `RX` at all = the ECU does not answer; other bytes than `55` = wrong baud rate. |
+| 4MV: connection fails although the MED7 works | The 4MV needs two inits: KWP1281 at ~9800 baud, then KWP2000 at 10400 within 1–4 s. Leave **K-Line baud rate** on *automatic*. If it still fails: **Scan baud rate (K-Line, raw)** in *Diagnostics* – it measures both rates in your car and remembers them. |
+| 4MV: `Ziel 0x01: keine Antwort` (target 0x01: no answer) in the byte log | Normal: the 4MV only answers on target address `0x10`; the tool tries both. |
 | *Echo does not match* | K-Line wiring/cable, another program using the port. |
 | Login rejected / programming session blocked | Engine running? Look at the 4th flash status byte. |
 | Flash aborted during erase/write | Don't panic: the bootloader is intact. Flash again or **Restore original ...**. The log is in `protokoll/`. |
