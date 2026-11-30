@@ -366,3 +366,52 @@ def synthesize(template: "Sgo", name: str, version: str, blocks, block_checksum=
     struct.pack_into("<I", out, 0x2D, len(out) - 4 * (n + 1))
     struct.pack_into("<I", out, 0x15, file_checksum(out))
     return Sgo.parse(bytes(out))
+
+
+# --------------------------------------------------------------------------- eingebaute Vorlage (MED7)
+# Kopf einer SGO ohne importierte Vorlage. Der A2-Flasher braucht davon nur das SA2-Skript; die
+# uebrigen Felder liest ein Werkstatttester (Name, Version, Baudraten-/KWP-Parameter). Werte wie in
+# Bosch-SGOs fuer ME7/MED7 (Format 0x11, BCB Type1, XOR GEHEIM). Am Geraet belegt: SA2 und Bloecke.
+EINGEBAUT = {
+    "med7": dict(
+        baud=bytes.fromhex("03000000cecfd3cb00000000000000a028000014cecdca000000000000000048e8010087cdcbc6d3c9"
+                           "00000000000000cf0300a7" + "00" * 32),
+        rei=bytes.fromhex("01000000020000000300000000000000" + "00" * 16),
+        acp=bytes.fromhex("0028020800"),
+        sa2=bytes.fromhex("6805814a05875fbd5dbd494c"),      # 5 Runden, Konstante 0x5FBD5DBD
+        fmt=0x11,
+    ),
+}
+BOSCH_TEXT = (" " * 208 + "\r\n[SOURCE]\nA2-ECU-Tool\n[CHECKSUM]\n000000\n[FORMAT]\n"
+              "BCB Type1 (C) R. Bosch GmbH 2000 K3/EMW3-Ws\n[START_ADDRESS]\n0\n[END_ADDRESS]\n0\n\x1a")
+
+
+def eingebaute_vorlage(profil_key, name="A2ECU.sgm", version="0000"):
+    """Vorlage ohne importierte SGO (nur MED7). Gibt Sgo zurueck oder None."""
+    k = EINGEBAUT.get(profil_key)
+    if k is None:
+        return None
+    ident = name.encode("latin1")[:0x100].ljust(0x100, b"\xff") + b"\xff" * 4 + version.encode()[:4].ljust(4, b"0") \
+        + b"\xff" * 5
+    plain = b"\xff" * 16
+    stream = BOSCH_TEXT.encode("latin1") + bosch_xor(bcb_encode(plain, version=1))
+    out = bytearray(MAGIC) + struct.pack("<I", 2) + b"\x00" * 4 + b"\x00" * 24
+    idx = [len(out)]
+    out += inv(ident)
+    idx.append(len(out))
+    out += k["baud"]
+    idx.append(len(out))
+    out += k["rei"]
+    idx.append(len(out))
+    out += k["acp"]
+    idx.append(len(out))
+    out += struct.pack("<I", len(k["sa2"])) + k["sa2"]
+    first = len(out)
+    data = inv(stream)
+    out += wr3(0) + bytes([k["fmt"]]) + wr3(len(plain)) + wr3(0) + wr3(len(plain) - 1) + wr3(0) \
+        + wr3(len(plain) - 1) + struct.pack(">H", 0) + struct.pack("<I", len(data)) + data
+    idx.append(len(out))
+    out += struct.pack("<I", 1) + struct.pack("<I", first)
+    struct.pack_into("<6I", out, 0x19, *idx)
+    struct.pack_into("<I", out, 0x15, file_checksum(out))
+    return Sgo.parse(bytes(out))

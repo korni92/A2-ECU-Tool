@@ -61,7 +61,7 @@ Below: the selected ECU, whether a **way back** exists (an original flash), and 
 | Tab | What it is for |
 |---|---|
 | **Diagnostics** | Identification (part number, software version, flash status), read/clear fault memory, read EEPROM via OBD. Normal session: no login, no counters touched. |
-| **Read / Back up** | Read the flash via OBD or boot mode, read the EEPROM in boot mode, import files (BIN, SGO, EEPROM). Imported files become read-only *originals*. |
+| **Read / Back up** | Read the flash via OBD or boot mode, read the EEPROM in boot mode, import files (BIN, SGO, EEPROM). Imported files become read-only *originals*; export (BIN/SGO) or remove them with confirmation. A complete backup = flash **and** EEPROM. |
 | **Versions & Flashing (OBD)** | Create versions (patches, ranges from other files, complete file), fix checksums into a new version, build the SGO, dry run, flash via OBD, restore the original. |
 | **Expert** | Complete BIN via OBD (changes only / everything, checksum abort / fix / none, ident via chip erase), write flash and EEPROM in boot mode. |
 
@@ -111,6 +111,8 @@ The same file (or `python a2tool.py` from source) is the command line tool. Comm
 | `obd zurueck NAME --port P` | restore the original |
 | `boot lesen\|schreiben NAME ...` | boot mode: read / write complete flash |
 | `boot eeprom-lesen\|eeprom-schreiben NAME ...` | boot mode: read / write EEPROM (`--flags 0x00 --logins N --programmierungen N` or `--datei`) |
+| `export NAME oN\|sN FILE [--als bin\|sgo\|original]` | save an original or version as BIN / SGO |
+| `entfernen NAME oN\|sN` | remove an original or version (with confirmation) |
 | `pruefsumme pruefen\|korrigieren FILE` | check / fix checksums of any file |
 | `umgebung` | show what is installed and missing |
 

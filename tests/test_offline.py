@@ -644,3 +644,53 @@ class TestBaudSuche(unittest.TestCase):
         finally:
             d.connect = alt
             os.close(m)
+
+
+class TestEntfernenUndEingebauteVorlage(unittest.TestCase):
+    def test_entfernen_ids_nicht_wiederverwenden(self):
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            img = bytearray(b"\xff" * 0x100000)
+            p1, p2 = os.path.join(root, "a.bin"), os.path.join(root, "e.bin")
+            with open(p1, "wb") as f:
+                f.write(img)
+            with open(p2, "wb") as f:
+                f.write(bytes(range(256)) * 2)
+            o1 = g.importieren(p1)[0]["id"]
+            o2 = g.importieren(p2)[0]["id"]
+            s1 = g.stand_neu("x", o1)
+            art, rec, hin, warn = g.entfernen_pruefen(o1)
+            self.assertTrue(hin)                                  # Stand baut darauf auf
+            self.assertRaises(werkstatt.WerkstattError, g.entfernen, o1)
+            g.entfernen(s1["id"])
+            self.assertFalse(os.path.exists(os.path.join(g.root, "staende", s1["ordner"])))
+            art, rec, hin, warn = g.entfernen_pruefen(o1)
+            self.assertFalse(hin)
+            self.assertTrue(any("EINZIGE" in w for w in warn))
+            g.entfernen(o2)
+            self.assertEqual(g.backup_status()[1], None)
+            img[0] = 0
+            with open(p2, "wb") as f:
+                f.write(bytes(range(256)) * 2)
+            self.assertEqual(g.importieren(p2)[0]["id"], "o3")    # o2 wird nicht wiederverwendet
+            self.assertEqual(g.stand_neu("y", o1)["id"], "s2")
+
+    def test_eingebaute_vorlage_med7(self):
+        if not DATEN:
+            self.skipTest("A2ECU_TESTDATEN nicht gesetzt")
+        dump = [os.path.join(DATEN, f) for f in sorted(os.listdir(DATEN)) if f.endswith("flash_boot.bin")]
+        if not dump:
+            self.skipTest("kein MED7-Dump")
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            o = g.importieren(dump[0])[0]["id"]
+            self.assertIsNone(g.sgo_vorlage())
+            s = g.stand_neu("x", o)
+            path, new = g.stand_sgo(g.stand(s["id"]))
+            self.assertIn("eingebaute Vorlage", g.stand(s["id"])["sgo"]["art"])
+            self.assertEqual(new.sa2, bytes.fromhex("6805814a05875fbd5dbd494c"))
+            img = g.stand_image(g.stand(s["id"]))
+            back = new.image(g.profile.image_base, g.profile.image_size)
+            for b in new.blocks:
+                a = b.start - g.profile.image_base
+                self.assertEqual(bytes(back[a:a + b.size]), img[a:a + b.size])
