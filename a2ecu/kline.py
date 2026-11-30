@@ -22,10 +22,13 @@ class Baudwahl:
     (send_5baud -> flush_input). Genau dort wird auf ziel_baud umgestellt - Sync-Byte, Keybytes und
     alles Weitere laufen dann mit der Rate des Steuergeraets."""
     ziel_baud = None
+    baud_folge = None           # Raten je Initialisierung, z.B. [9575, 10205]: KWP1281, dann KWP2000
     baud_aktuell = 10400
 
     def flush_input(self):
         super().flush_input()
+        if self.baud_folge:
+            self.ziel_baud = self.baud_folge.pop(0) if len(self.baud_folge) > 1 else self.baud_folge[0]
         if self.ziel_baud and self.ziel_baud != self.baud_aktuell:
             self.set_baud(self.ziel_baud)
             self.trace("INFO", f"Empfang mit {self.ziel_baud} Baud")
@@ -175,9 +178,11 @@ class Connection:
     def reconnect(self):
         fehler = None
         for baud in list(self.bauds):
-            self.link.ziel_baud = baud
+            folge = list(baud) if isinstance(baud, (tuple, list)) else [baud]
+            self.link.baud_folge = list(folge)
+            self.link.ziel_baud = folge[0]
             if len(self.bauds) > 1:
-                self.status(f"  Baudrate {baud} ...")
+                self.status(f"  Baudrate {'/'.join(map(str, folge))} ...")
             try:
                 kwp, texts, how = diag.connect(self.link, list(self.addresses), self.trace,
                                                status=lambda s: self.status("  " + s))
@@ -188,15 +193,18 @@ class Connection:
             if kwp is None:
                 info = ("; KWP1281-Ident: " + " | ".join(t for t in texts if t)) if texts else ""
                 raise diag.LinkError(f"KWP2000 nicht verfuegbar (laeuft der Motor?){info}")
-            self.baud = baud
+            self.baud = self.link.baud_aktuell          # Rate der KWP2000-Sitzung
+            self.link.baud_folge = None
+            self.link.ziel_baud = self.baud
             self.bauds.remove(baud)
-            self.bauds.insert(0, baud)
             if self.merken:
                 self.merken(baud)
+            # neu verbinden (z.B. Bootloader nach 10 85): zuerst die Rate der KWP2000-Sitzung allein
+            self.bauds = [self.baud] + [b for b in [baud] + self.bauds if b != self.baud]
             self.kwp = Kwp(self.link, self.trace, addressed=self.addressed)
             if self.p3 is not None:
                 self.kwp.P3_MIN = self.p3
-            self.how = how + ("" if baud == 10400 else f", {baud} Baud")
+            self.how = how + ("" if self.baud == 10400 else f", {self.baud} Baud")
             return self.kwp
         raise fehler or diag.LinkError("Keine Verbindung")
 

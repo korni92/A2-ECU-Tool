@@ -694,3 +694,46 @@ class TestEntfernenUndEingebauteVorlage(unittest.TestCase):
             for b in new.blocks:
                 a = b.start - g.profile.image_base
                 self.assertEqual(bytes(back[a:a + b.size]), img[a:a + b.size])
+
+
+@unittest.skipUnless(sys.platform.startswith("linux"), "nur Linux (pty)")
+class TestBaudFolge(unittest.TestCase):
+    def test_kwp1281_dann_kwp2000_mit_zwei_raten(self):
+        """4MV: erste Init (KWP1281) mit 9575, zweite (KWP2000) mit 10205 Baud; Reconnect nur 10205."""
+        import pty
+        try:
+            import serial  # noqa: F401
+        except ImportError:
+            self.skipTest("pyserial fehlt")
+        import med7diag as d
+        from a2ecu import kline
+        m, s = pty.openpty()
+        gesehen = []
+
+        def fake_connect(link, addresses, trace, status=print, w4_values=None):
+            link.flush_input()                         # 1. Init
+            erste = link.baud_aktuell
+            gesehen.append(erste)
+            if erste == 9575:                          # KWP1281 erkannt, Ident, dann 2. Init
+                link.flush_input()
+                gesehen.append(link.baud_aktuell)
+                if link.baud_aktuell != 10205:
+                    raise d.NoResponse("x")
+                return object(), ["4MV"], "KWP2000 ueber 0x01 (nach KWP1281)"
+            if erste == 10205:                         # Bootloader: direkt KWP2000
+                return object(), [], "KWP2000 ueber 0x01"
+            raise d.NoResponse("Kein Sync-Byte 0x55 auf Adresse 0x01")
+        alt = d.connect
+        d.connect = fake_connect
+        try:
+            gemerkt = []
+            c = kline.Connection(os.ttyname(s), (0x01,), bauds=((9575, 10205), 10205, 10400),
+                                 status=lambda t: None, merken=gemerkt.append)
+            with c:
+                self.assertEqual(c.baud, 10205)
+                c.reconnect()
+            self.assertEqual(gesehen, [9575, 10205, 10205])
+            self.assertEqual(gemerkt, [(9575, 10205), 10205])
+        finally:
+            d.connect = alt
+            os.close(m)
