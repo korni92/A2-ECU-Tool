@@ -205,6 +205,22 @@ class Kwp(diag.KWP2000):
         self.last_rx = time.monotonic()
         return bytes(data)
 
+    def clear_dtcs(self):
+        """med7diag: 14 00 00 (MED7). Die 4MV lehnt das ab (7F .. 12) und will die ISO-Form
+        14 FF 00 (groupOfDTC FF00 = alle). Bei Kopf mit Adressen zuerst FF 00."""
+        varianten = [[0x14, 0x00, 0x00], [0x14, 0xFF, 0x00]]
+        if self.addressed:
+            varianten.reverse()
+        fehler = None
+        for anfrage in varianten:
+            try:
+                return self.request(anfrage, timeout=3.0)
+            except (diag.NoResponse, diag.NegativeResponse) as e:
+                fehler = e
+                self.trace("INFO", f"Loeschen mit {diag.hexs(bytes(anfrage))}: {e}")
+                time.sleep(0.1)
+        raise fehler
+
     def request(self, data, timeout=1.0):
         """4MV (Kopf mit Adressen): negative Antworten tragen dort teils eine falsche SID
         (18 00 00 00 -> 7F 10 12). Da nur eine Anfrage unterwegs ist, gilt jedes 7F als Antwort."""
