@@ -675,7 +675,9 @@ class App(tk.Tk):
         st.configure("Warn.TLabel", foreground="#b36b00")
         st.configure("Danger.TLabel", foreground="#b00020")
         st.configure("Hint.TLabel", foreground="#555555")
-        st.configure("Head.TLabel", font=("TkDefaultFont", 10, "bold"))
+        from tkinter import font as tkfont
+        basis = tkfont.nametofont("TkDefaultFont").actual()
+        st.configure("Head.TLabel", font=(basis["family"], basis["size"], "bold"))
         st.configure("Danger.TLabelframe.Label", foreground="#b00020")
 
         # ---- Kopf: Steuergeraet, Port, Optionen, Umgebung

@@ -50,9 +50,10 @@ PROFILES = {
         obd_read="belegt (RequestUpload 0x35 im Bootloader, Adressen bis 0x7FFFF)",
         kline_addresses=(0x01, 0x11),
         # Anwendung (app.asm 0x435E8): 5-Baud-Adresse ueber Port-Pin, Antwort mit SCBR 0x51 = KWP1281
-        # (~9575 Baud); kommt die naechste Init 1-4 s nach Ende einer KWP1281-Sitzung (0x8B3, 0x5B658/A),
-        # SCBR 0x4C = KWP2000 (~10205 Baud). Bootloader ebenfalls 0x4C. Raten aus Messungen im Auto.
-        kline_bauds=((9575, 10205), 10205, 9575, 10400, 9600),
+        # (Keys 01 8A, ~9800 Baud); kommt die naechste Init 1-4 s nach Ende einer KWP1281-Sitzung
+        # (0x8B3, 0x5B658/A), SCBR 0x4C = KWP2000 (Keys 6B 8F: Kopf mit Adressen, ~10400 Baud).
+        # Baudsuche im Auto (30.11.2026): KWP1281 sauber 9400-10200, KWP2000 sauber 10000-10800.
+        kline_bauds=((9800, 10400), 10400, 9800, 10000),
         erase_fingerprint=True, transfer_chunk=128,
         bootmode="", rom_checksum="4mv",
         notes=[

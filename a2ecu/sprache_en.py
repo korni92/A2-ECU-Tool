@@ -431,6 +431,10 @@ AUSGABE = [
      "No rate gave 0x55 with key bytes. Does the ECU answer at all (bytes above)? Then the signal is more likely "
      "disturbed (cable, other devices on the K-Line) than the baud rate wrong."),
     ("Sync 55 mit Keybytes bei {} Baud -> verwendet: {} Baud", "Sync 55 with key bytes at {} baud -> using: {} baud"),
+    ("{}: Sync 55 mit Keybytes bei {} Baud -> {} Baud", "{}: sync 55 with key bytes at {} baud -> {} baud"),
+    ("Keys {}: Kopf mit Ziel- und Quelladresse", "Keys {}: header with target and source address"),
+    ("Zieladresse 0x{}", "Target address 0x{}"),
+    ("Kopf mit Adressen: keine Zieladresse beantwortet ({})", "Header with addresses: no target address answered ({})"),
     ("Baudrate suchen (K-Line, roh)", "Scan baud rate (K-Line, raw)"),
     ("findet die K-Line-Baudrate des Steuergeraets (z.B. 4MV), ca. 1 min",
      "finds the ECU's K-Line baud rate (e.g. 4MV), approx. 1 min"),

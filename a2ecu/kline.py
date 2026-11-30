@@ -17,6 +17,27 @@ if HERE not in sys.path:
 import med7diag as diag  # noqa: E402
 
 
+# ISO 14230-2: Keywords 2000-2031 = KWP2000 (KB2 0x8F, KB1 Bit 6 gesetzt, TP-Bits). med7diag kennt nur EF 8F;
+# die 4MV antwortet 6B 8F (HB0 = 0: nur Kopf mit Ziel- und Quelladresse). Letzte Keys fuer Connection merken.
+LETZTE_KEYS = {}
+_protocol_of_med7diag = diag.protocol_of
+
+
+def protocol_of(kb1, kb2):
+    LETZTE_KEYS["kb"] = (kb1, kb2)
+    if (kb2 & 0x7F) == 0x0F and (kb1 & 0x70) == 0x60:
+        return "KWP2000"
+    return _protocol_of_med7diag(kb1, kb2)
+
+
+diag.protocol_of = protocol_of          # med7diag.connect/try_init schlagen es zur Laufzeit nach
+
+
+def braucht_adresskopf(kb1):
+    """KB1 Bit 2 (HB0) = 0: Kopf ohne Adressen wird nicht unterstuetzt."""
+    return not (kb1 & 0x04)
+
+
 class Baudwahl:
     """Baudraten-Suche: med7diag leert nach dem Senden der 5-Baud-Adresse den Empfangspuffer
     (send_5baud -> flush_input). Genau dort wird auf ziel_baud umgestellt - Sync-Byte, Keybytes und
@@ -155,8 +176,10 @@ class Connection:
     merken(baud) wird nach erfolgreicher Verbindung aufgerufen."""
 
     def __init__(self, port, addresses=(0x11, 0x01), addressed=False, verbose=False, status=print, p3=None,
-                 bauds=(10400,), merken=None):
+                 bauds=(10400,), merken=None, ziele=(0x01, 0x10)):
         self.port, self.addresses, self.addressed = port, addresses, addressed
+        self.ziele = list(ziele)     # Zieladressen fuer den Adresskopf, falls das Steuergeraet ihn verlangt
+        self.ziel = None
         self.p3 = p3                 # Pause nach jeder Antwort (None = med7diag-Standard 55 ms)
         self.trace = diag.Trace(verbose)
         self.status = status
@@ -201,12 +224,37 @@ class Connection:
                 self.merken(baud)
             # neu verbinden (z.B. Bootloader nach 10 85): zuerst die Rate der KWP2000-Sitzung allein
             self.bauds = [self.baud] + [b for b in [baud] + self.bauds if b != self.baud]
-            self.kwp = Kwp(self.link, self.trace, addressed=self.addressed)
+            kb = LETZTE_KEYS.get("kb")
+            self.kwp = self._kwp_mit_kopf(kb)
             if self.p3 is not None:
                 self.kwp.P3_MIN = self.p3
             self.how = how + ("" if self.baud == 10400 else f", {self.baud} Baud")
             return self.kwp
         raise fehler or diag.LinkError("Keine Verbindung")
+
+    def _kwp_mit_kopf(self, kb):
+        """Kopf ohne Adressen, ausser das Steuergeraet verlangt ihn laut KB1 (oder --adressiert):
+        dann die Zieladresse per Tester Present (3E) ermitteln (gemerkte zuerst)."""
+        if not self.addressed and not (kb and braucht_adresskopf(kb[0])):
+            return Kwp(self.link, self.trace)
+        if kb and braucht_adresskopf(kb[0]):
+            self.status(f"  Keys {kb[0]:02X} {kb[1]:02X}: Kopf mit Ziel- und Quelladresse")
+        ziele = ([self.ziel] if self.ziel is not None else []) + [z for z in self.ziele if z != self.ziel]
+        for z in ziele:
+            k = Kwp(self.link, self.trace, addressed=True, target=z)
+            try:
+                k.request([0x3E], timeout=0.6)
+            except diag.NegativeResponse:
+                pass                                   # Antwort kam - Adresse stimmt
+            except diag.LinkError:
+                self.trace("INFO", f"Ziel 0x{z:02X}: keine Antwort")
+                time.sleep(0.1)
+                continue
+            self.ziel = z
+            self.status(f"  Zieladresse 0x{z:02X}")
+            return k
+        raise diag.LinkError("Kopf mit Adressen: keine Zieladresse beantwortet ("
+                             + ", ".join(f"0x{z:02X}" for z in ziele) + ")")
 
     def __exit__(self, *exc):
         try:
