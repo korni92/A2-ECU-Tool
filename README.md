@@ -51,6 +51,7 @@ Without arguments the file opens the graphical interface. With arguments it is t
   1 kΩ**, switch power on and keep the bridge until the first boot mode action has connected. The bridge can
   then be removed; several boot mode actions (read flash, read/write EEPROM, write flash) work one after another
   until the ECU restarts. Nothing has to be desoldered.
+  Photo of the bridge: [TECHNICAL.md → MED7: boot mode](docs/TECHNICAL.md#8-med7-boot-mode).
 
 ## The interface at a glance
 
