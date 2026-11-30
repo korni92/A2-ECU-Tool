@@ -44,7 +44,9 @@ Tab **Diagnostics** – ignition on. These use the normal diagnostic session: no
 
 ## 3. Complete backup
 
-Do this **before anything else**. A backup is the flash **and** the EEPROM.
+Do this **before anything else**. A complete backup is always the flash **and** the EEPROM – the status line shows
+`Backup: flash oN, EEPROM oM` in green only when both are there. (Some newer ME7.1.1 ECUs also have flash inside
+the CPU. It is normally never touched; this tool does not read it.)
 
 **MED7 – best: boot mode** (ECU opened, see [Hardware](../README.md#hardware)):
 1. Tab **Read / Back up** → *In boot mode*: **Read flash**, then **Read EEPROM** (same boot mode session).
@@ -60,6 +62,11 @@ with **Import ...** as an EEPROM original.
 
 Keep a copy of the files from `werkstatt/<name>/original/` somewhere safe – but never upload them.
 
+**Export / remove:** select an original or a version → **Export ...** (a BIN, an SGO unchanged or unpacked to a BIN,
+a version as BIN or SGO) or **Remove ...**. Removing asks for confirmation; it is refused while versions are based
+on the file, and removing the *only* flash or EEPROM original needs the word `LOESCHEN`. Numbers (`o5`, `s7`) are
+never reused.
+
 ## 4. Change something and flash it (workshop path)
 
 Tab **Versions & Flashing (OBD)**. Everything here goes as an SGO (the format of official update files); the
@@ -71,7 +78,9 @@ boot area is never touched.
    - Or *take over a range from another image/SGO*, or a *complete file*.
    - Checksums are checked and shown but **not changed**.
 2. If the checksum is wrong: select the version → **Fix checksum ...** → creates a new version (`..._ks`).
-3. Select the version → **Build SGO**.
+3. Select the version → **Build SGO**. MED7 needs no imported SGO for this: the tool has a built-in template
+   (header and SA2 login of Bosch MED7/ME7 SGOs) and builds the SGO purely from your own files. An imported
+   original SGO is still used as template if present.
 4. **Dry run** – the whole procedure against a simulated ECU. Must end with *memory = version: True*.
 5. Ignition on, engine off, charger on → **Flash selected version ...**, type `FLASHEN`.
    - *Mode*: `sicher` (safe, 128 bytes per block, ≈ 25 min) or `schnell` (fast, 250 bytes, ≈ 17 min). Both proven.

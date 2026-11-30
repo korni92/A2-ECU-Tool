@@ -13,6 +13,7 @@ Aenderungsliste reproduzierbar; vor jedem Schreiben muss ein Rueckweg existieren
 import hashlib
 import json
 import os
+import shutil
 import re
 import stat
 import time
@@ -80,7 +81,7 @@ class Geraet:
         for o in self.meta["originale"]:
             if o["sha256"] == h:
                 return o, False
-        oid = f"o{len(self.meta['originale']) + 1}"
+        oid = f"o{self._naechste('original', 'o', [o['id'] for o in self.meta['originale']])}"
         fn = f"{oid}_{filename}"
         path = os.path.join(self.root, "original", fn)
         with open(path, "wb") as f:
@@ -92,6 +93,13 @@ class Geraet:
         self.save()
         self.verlauf(aktion="import", id=oid, art=art, sha256=h, quelle=quelle)
         return rec, True
+
+    def _naechste(self, art, prefix, vorhanden):
+        """Laufende Nummer, die nach dem Entfernen nie wiederverwendet wird."""
+        z = self.meta.setdefault("zaehler", {})
+        hoechste = max([int(i[len(prefix):]) for i in vorhanden if i[len(prefix):].isdigit()] + [z.get(art, 0)])
+        z[art] = hoechste + 1
+        return hoechste + 1
 
     def importieren(self, path, art=None, notiz=""):
         with open(path, "rb") as f:
@@ -151,11 +159,26 @@ class Geraet:
         return [o for o in self.meta["originale"] if o["art"] in ("flash", "flash_aus_sgo")]
 
     def sgo_vorlage(self):
+        """Importierte SGO als Vorlage (zuerst eine passende, dann eine fremde) oder None."""
         for art in ("sgo", "sgo_fremd"):
             for o in self.meta["originale"]:
                 if o["art"] == art:
                     return o
         return None
+
+    EINGEBAUT = {"id": "eingebaut", "art": "eingebaut", "datei": "eingebaute Vorlage"}
+
+    def sgo_vorlage_sgo(self):
+        """(Sgo, record) zum Bauen und fuer das Login: importierte Vorlage, sonst die eingebaute (MED7).
+        Wirft WerkstattError, wenn es keine gibt."""
+        v = self.sgo_vorlage()
+        if v is not None:
+            return sgomod.Sgo.parse(self.read_original(v["id"])), v
+        e = sgomod.eingebaute_vorlage(self.profile.key)
+        if e is None:
+            raise WerkstattError("Keine SGO-Vorlage importiert (z.B. eine Original-SGO dieses Steuergeraets) - "
+                                 "fuer dieses Profil gibt es keine eingebaute")
+        return e, self.EINGEBAUT
 
     # ------------------------------------------------------------------ Staende
     def staende(self):
@@ -273,7 +296,7 @@ class Geraet:
         self._check_name(name)
         cs_info = self.pruefe(img)
         boot = self.bootbereich_abweichung(img)
-        nr = len(self.staende()) + 1
+        nr = self._naechste("stand", "s", [s["id"] for s in self.staende()])
         sid = f"s{nr}"
         ordner = f"{nr:03d}_{name}"
         d = os.path.join(self.root, "staende", ordner)
@@ -361,14 +384,16 @@ class Geraet:
     def sgo_bauen(self, img, name_hint, vorlage_id=None, experimentell_ok=False, layout=None):
         """SGO fuer ein Image bauen (Vorlage: importierte SGO). layout: eigene Blockaufteilung
         ((start, ende), ...), z.B. je Sektor. Gibt (sgo, art, vorlage-record) zurueck."""
-        v = self.original(vorlage_id) if vorlage_id else self.sgo_vorlage()
-        if v is None:
-            raise WerkstattError("Keine SGO-Vorlage importiert")
-        tmpl = sgomod.Sgo.parse(self.read_original(v["id"]))
+        if vorlage_id:
+            v = self.original(vorlage_id)
+            tmpl = sgomod.Sgo.parse(self.read_original(v["id"]))
+        else:
+            tmpl, v = self.sgo_vorlage_sgo()
         p = self.profile
         prot_hit = [b for b in tmpl.blocks if not (b.erase[1] < p.protected[0] or b.erase[0] > p.protected[1])]
         layout_belegt = bool(p.sgo_layout) and p.obd_write and p.obd_flash.startswith("belegt")
-        if layout is not None or prot_hit or profiles.guess_from_sgo(tmpl) != p.key:
+        eingebaut = v is self.EINGEBAUT
+        if layout is not None or prot_hit or eingebaut or profiles.guess_from_sgo(tmpl) != p.key:
             if not (experimentell_ok or layout_belegt):
                 raise WerkstattError("Vorlage passt nicht zur Blockaufteilung dieses Profils (fremde SGO oder "
                                      "Bootbereich). Mit --experimentell wird eine neue Aufteilung erzeugt.")
@@ -382,13 +407,15 @@ class Geraet:
                 layout = ((start, data_start - 1), (data_start, p.image_base + p.image_size - 1))
             blocks = [(a, img[a - p.image_base:e - p.image_base + 1], p.sgo_format) for a, e in layout]
             name, version = tmpl.name, tmpl.version or "0000"
-            if profiles.guess_from_sgo(tmpl) != p.key:
+            if eingebaut or profiles.guess_from_sgo(tmpl) != p.key:
                 m = re.search(rb"(0\d\d906\d\d\d[A-Z]{0,2})\s+ME?D?7[\d.]*\s+(\d{4})", img)
                 name, version = ((f"{m.group(1).decode()}_{m.group(2).decode()}.sgm", m.group(2).decode()) if m
                                  else (f"{name_hint}.sgm", "0000"))
             new = sgomod.synthesize(tmpl, name, version, blocks)
             art = ("neu erzeugt (Aufteilung am Geraet belegt)" if p.sgo_layout and layout_belegt
                    else "neu erzeugt (EXPERIMENTELL)")
+            if eingebaut:
+                art += ", eingebaute Vorlage (nur aus der eigenen Datenbank, ohne importierte SGO)"
             if len(layout) > 3:
                 art = f"neu erzeugt ({len(layout)} Sektoren)"
         else:
@@ -441,6 +468,73 @@ class Geraet:
                                             "sha256": None, "seit": now(), "methode": methode}
         self.save()
         self.verlauf(aktion="flash", stand=s["id"], methode=methode, ergebnis=ergebnis, protokoll=protokoll)
+
+    # ------------------------------------------------------------------ Entfernen
+    def entfernen_pruefen(self, ref):
+        """Was beim Entfernen von ref (oN / sN) passiert. Gibt (art, record, hindernisse, warnungen) zurueck.
+        Hindernisse verhindern das Entfernen (z.B. Staende, die darauf aufbauen)."""
+        hin, warn = [], []
+        if re.fullmatch(r"o\d+", ref):
+            o = self.original(ref)
+            abh = [s for s in self.staende() if s["basis"] == ref]
+            if abh:
+                hin.append("Staende bauen darauf auf: " + ", ".join(f"{s['id']} {s['name']}" for s in abh))
+            entpackt = [x for x in self.meta["originale"] if x.get("quelle") == f"{ref} entpackt"]
+            for x in entpackt:
+                if any(s["basis"] == x["id"] for s in self.staende()):
+                    hin.append(f"{x['id']} (aus dieser SGO entpackt) ist Basis eines Stands")
+            gleiche = [x for x in self.meta["originale"] if x["art"] == o["art"] and x["id"] != ref]
+            if o["art"] == "flash" and not gleiche:
+                warn.append("Das ist das EINZIGE vollstaendige Flash-Original: danach gibt es keinen Rueckweg "
+                            "mehr, Flashen ist dann gesperrt.")
+            if o["art"] == "eeprom" and not gleiche:
+                warn.append("Das ist das EINZIGE EEPROM-Original: das Backup ist danach unvollstaendig.")
+            if any((s.get("sgo") or {}).get("vorlage") == ref for s in self.staende()):
+                warn.append("Diese SGO war Vorlage fuer gebaute Staende (deren SGOs bleiben erhalten).")
+            if entpackt:
+                warn.append("Mit entfernt: " + ", ".join(f"{x['id']} {x['datei']}" for x in entpackt))
+            return "original", o, hin, warn
+        s = self.stand(ref)
+        abh = [x for x in self.staende() if x["basis"] == s["id"]]
+        if abh:
+            hin.append("Staende bauen darauf auf: " + ", ".join(f"{x['id']} {x['name']}" for x in abh))
+        ims = (self.meta.get("im_steuergeraet") or {}).get("stand")
+        if ims == s["id"]:
+            warn.append("Dieser Stand ist laut Werkstatt gerade im Steuergeraet.")
+        return "stand", s, hin, warn
+
+    def entfernen(self, ref):
+        """Original oder Stand endgueltig entfernen (Dateien geloescht, Vorgang im Verlauf)."""
+        art, rec, hin, warn = self.entfernen_pruefen(ref)
+        if hin:
+            raise WerkstattError(f"{ref} kann nicht entfernt werden: " + "; ".join(hin))
+        weg = []
+        if art == "original":
+            mit = [rec] + [x for x in self.meta["originale"] if x.get("quelle") == f"{ref} entpackt"]
+            for x in mit:
+                pfad = os.path.join(self.root, "original", x["datei"])
+                if os.path.exists(pfad):
+                    os.chmod(pfad, stat.S_IWUSR | stat.S_IRUSR)
+                    os.remove(pfad)
+                self.meta["originale"] = [y for y in self.meta["originale"] if y["id"] != x["id"]]
+                weg.append(x)
+            self.save()
+        else:
+            d = os.path.join(self.root, "staende", rec["ordner"])
+            for fn in os.listdir(d):
+                os.chmod(os.path.join(d, fn), stat.S_IWUSR | stat.S_IRUSR)
+            shutil.rmtree(d)
+            weg.append(rec)
+        for x in weg:
+            self.verlauf(aktion="entfernt", id=x["id"], datei=x.get("datei") or x.get("ordner"),
+                         sha256=x.get("sha256"))
+        return weg
+
+    def backup_status(self):
+        """(flash_record|None, eeprom_record|None): vollstaendiges Backup = Flash UND EEPROM."""
+        fl = next((o for o in self.meta["originale"] if o["art"] == "flash"), None)
+        ee = next((o for o in self.meta["originale"] if o["art"] == "eeprom"), None)
+        return fl, ee
 
     # ------------------------------------------------------------------ Fallnetz
     def rueckweg(self):

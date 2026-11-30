@@ -6,6 +6,12 @@
 - Boot mode tool (C167BootTool, GPL-3.0) now included in the repository (`third_party/`); running from source
   needs no extra clone.
 - Port errors are shown as a message instead of a traceback.
+- **Remove and export** originals and versions in the GUI (with confirmation; refused while other versions depend
+  on them). Numbers are never reused.
+- **MED7 without an imported SGO:** built-in SGO template (header and SA2 login of Bosch MED7/ME7 SGOs) – SGOs are
+  built purely from your own files. Blocks are identical to those built from an original SGO (checked); flashing
+  an SGO with the built-in header on hardware is still to be confirmed.
+- Status line shows whether the backup is complete (flash **and** EEPROM).
 - **K-Line baud rate search (4MV):** after the 5-baud address the tool listens at 10400, 9600, 4800, 2400 and
   1200 baud until the ECU answers; the rate found is remembered per ECU and tried first next time. MED7 stays at
   10400. A rate can be forced under *Connection → K-Line baud rate* (`--kline-baud`). Not yet proven on a 4MV.

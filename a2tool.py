@@ -592,8 +592,9 @@ def _obd_bin(g, a, p):
             raise WerkstattError(f"Ident-Bereich 0x{ia:06X}-0x{ie:06X} der BIN: ueber den normalen Weg stellt der "
                                  "Bootloader ihn aus seiner Sicherung wieder her. Ident ueberschreiben: --chiperase "
                                  "(Experte, Bootmode-Fallnetz noetig) oder Bootmode.")
-    if g.sgo_vorlage() is None:
-        raise WerkstattError("Keine SGO-Vorlage importiert (z.B. eine Bosch-SGO) - wird fuer Kopf und Login gebraucht")
+    vorlage_sgo, vorlage_rec = g.sgo_vorlage_sgo()          # importiert oder eingebaut (MED7)
+    if vorlage_rec is g.EINGEBAUT:
+        say("  SGO-Kopf und Login: eingebaute Vorlage (keine importierte SGO noetig)")
     pol = a.pruefsumme
     # Vorabpruefung OHNE Steuergeraet: jeder Login zaehlt EEPROM 0x1E9 hoch und setzt 0x1E8 Bit 7,
     # deshalb wird eine falsche Pruefsumme schon hier abgefangen. Der Ident-Bereich zaehlt in keiner
@@ -644,7 +645,7 @@ def _obd_bin(g, a, p):
         f.plan = plan
         if a.trocken:
             plan.min_interval = 0.1
-        tmpl = sgomod.Sgo.parse(g.read_original(g.sgo_vorlage()["id"]))
+        tmpl = vorlage_sgo
         f._next()
         f.programming_session()
         f._next()
@@ -1129,6 +1130,56 @@ def cmd_boot(a):
 
 # =========================================================================== SGO-Einzelwerkzeuge
 
+def cmd_entfernen(a):
+    """Original (oN) oder Stand (sN) mit Rueckfrage endgueltig entfernen."""
+    g = Geraet(ROOT, a.name)
+    art, rec, hin, warnungen = g.entfernen_pruefen(a.ref)
+    was = (f"Original {rec['id']} {rec['datei']} ({rec['art']}, SHA {rec['sha256'][:16]})" if art == "original"
+           else f"Stand {rec['id']} '{rec['name']}'")
+    say(f"  Entfernen: {was}")
+    for h in hin:
+        fail(h)
+    if hin:
+        return 1
+    for w_ in warnungen:
+        warn(w_)
+    kritisch = any("EINZIGE" in w_ for w_ in warnungen)
+    if kritisch:
+        if not confirm_word("Endgueltig entfernen - es gibt keine weitere Kopie in der Werkstatt.", "LOESCHEN"):
+            say("  Abgebrochen.")
+            return 1
+    elif not confirm("Endgueltig entfernen?", a.ja):
+        say("  Abgebrochen.")
+        return 1
+    for x in g.entfernen(a.ref):
+        ok(f"Entfernt: {x['id']} {x.get('datei') or x.get('name')}")
+
+
+def cmd_export(a):
+    """Original oder Stand als Datei speichern: BIN (Flash-Abbild), SGO oder das Original unveraendert."""
+    g = Geraet(ROOT, a.name)
+    if re.fullmatch(r"o\d+", a.ref):
+        o = g.original(a.ref)
+        data = g.read_original(a.ref)
+        if a.als == "bin" and o["art"] in ("sgo", "sgo_fremd"):
+            x = sgomod.Sgo.parse(data)
+            data = bytes(x.image(g.profile.image_base, g.profile.image_size))
+        elif a.als == "sgo" and o["art"] not in ("sgo", "sgo_fremd"):
+            raise WerkstattError(f"{a.ref} ist keine SGO - als SGO exportieren: erst einen Stand anlegen")
+    else:
+        s = g.stand(a.ref)
+        if a.als == "sgo":
+            if not s.get("sgo"):
+                raise WerkstattError(f"Stand {s['id']} hat noch keine SGO: a2tool stand sgo {g.name} {s['id']}")
+            with open(os.path.join(g.root, "staende", s["ordner"], s["sgo"]["datei"]), "rb") as f:
+                data = f.read()
+        else:
+            data = g.stand_image(s)
+    with open(a.ziel, "wb") as f:
+        f.write(data)
+    ok(f"{a.ziel}: {len(data)} Byte, SHA {werkstatt.sha256(data)[:16]}")
+
+
 def cmd_sgo(a):
     if a.aktion == "info":
         x = sgomod.Sgo.load(a.datei)
@@ -1389,6 +1440,19 @@ def build_parser():
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.add_argument("--bootloader-ok", action="store_true")
     p.set_defaults(fn=cmd_boot)
+
+    p = sub.add_parser("entfernen", help="Original (oN) oder Stand (sN) endgueltig entfernen")
+    p.add_argument("name")
+    p.add_argument("ref")
+    p.add_argument("--ja", action="store_true")
+    p.set_defaults(fn=cmd_entfernen)
+
+    p = sub.add_parser("export", help="Original/Stand als BIN oder SGO speichern")
+    p.add_argument("name")
+    p.add_argument("ref")
+    p.add_argument("ziel")
+    p.add_argument("--als", choices=["bin", "sgo", "original"], default="bin")
+    p.set_defaults(fn=cmd_export)
 
     p = sub.add_parser("sgo")
     p.add_argument("aktion", choices=["info", "entpacken", "bauen"])

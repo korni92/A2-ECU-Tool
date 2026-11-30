@@ -791,7 +791,11 @@ class App(tk.Tk):
         obb = ttk.Frame(of)
         obb.pack(side="left", fill="y", padx=(6, 0))
         self.b_import = ttk.Button(obb, text="Importieren ...", command=self.do_import)
-        self.b_import.pack(fill="x")
+        self.b_oexport = ttk.Button(obb, text="Exportieren ...", command=lambda: self.exportieren("o"))
+        self.b_oweg = ttk.Button(obb, text="Entfernen ...", command=lambda: self.entfernen("o"))
+        for b in (self.b_import, self.b_oexport, self.b_oweg):
+            b.pack(fill="x", pady=1)
+        self.orig.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
 
         # ---- Reiter 3: Staende und Flashen
         t = tab("Staende & Flashen (OBD)")
@@ -813,7 +817,9 @@ class App(tk.Tk):
         self.b_diff = ttk.Button(sb, text="2 vergleichen", command=self.do_diff)
         self.b_show = ttk.Button(sb, text="Details", command=self.show_stand)
         self.b_fix = ttk.Button(sb, text="Summe korrigieren ...", command=self.fix_checksum)
-        for b in (self.b_new, self.b_sgo, self.b_diff, self.b_show, self.b_fix):
+        self.b_sexport = ttk.Button(sb, text="Exportieren ...", command=lambda: self.exportieren("s"))
+        self.b_sweg = ttk.Button(sb, text="Entfernen ...", command=lambda: self.entfernen("s"))
+        for b in (self.b_new, self.b_sgo, self.b_diff, self.b_show, self.b_fix, self.b_sexport, self.b_sweg):
             b.pack(fill="x", pady=1)
         fl = ttk.LabelFrame(t, text="Ueber OBD flashen (Werkstattweg: SGO, Bootbereich bleibt unberuehrt)", padding=8)
         fl.pack(fill="x", pady=(8, 0))
@@ -968,7 +974,10 @@ class App(tk.Tk):
         except WerkstattError as e:
             ok, txt = False, str(e)
         self.rw_ok = ok
-        self.rw_info.config(text=("Rueckweg: " if ok else "KEIN Rueckweg: ") + txt, foreground="green" if ok else "red")
+        fl, ee = self.g.backup_status()
+        backup = ("Backup: Flash " + (fl["id"] if fl else "fehlt") + ", EEPROM " + (ee["id"] if ee else "fehlt"))
+        self.rw_info.config(text=("Rueckweg: " if ok else "KEIN Rueckweg: ") + txt + "   |   " + backup,
+                            foreground=("green" if fl and ee else "#b36b00") if ok else "red")
         im = self.g.meta.get("im_steuergeraet")
         unsure = im and str(im.get("stand", "")).startswith("UNSICHER")
         self.ecu_info.config(text=f"Im Steuergeraet: {im['stand']} (seit {im['seit']}, {im['methode']})" if im
@@ -983,6 +992,77 @@ class App(tk.Tk):
         if keep:
             self.stv.selection_set(list(keep))
         self.update_buttons()
+
+    def orig_selected(self):
+        out = []
+        for i in self.orig.selection() if self.g else ():
+            try:
+                out.append(self.g.original(i))
+            except WerkstattError:
+                pass
+        return out
+
+    def entfernen(self, wo):
+        if self.proc:
+            return
+        if wo == "o":
+            sel = self.orig_selected()
+            ref = sel[0]["id"] if sel else None
+        else:
+            sel = self.selected()
+            ref = sel[0]["id"] if sel else None
+        if not ref:
+            return
+        try:
+            art, rec, hin, warnungen = self.g.entfernen_pruefen(ref)
+        except WerkstattError as e:
+            mb.showerror("Entfernen", str(e), parent=self)
+            return
+        was = (f"Original {rec['id']}: {rec['datei']} ({rec['art']})" if art == "original"
+               else f"Stand {rec['id']}: {rec['name']}")
+        if hin:
+            mb.showerror("Entfernen", was + "\n\n" + "\n".join(hin), parent=self)
+            return
+        text = was + ("\n\n" + "\n".join(warnungen) if warnungen else "") + "\n\nDie Datei wird endgueltig geloescht."
+        if any("EINZIGE" in w_ for w_ in warnungen):
+            if ConfirmWordDialog(self, "Entfernen", text, "LOESCHEN").run():
+                self.run(["entfernen", self.g.name, ref], stdin_text="LOESCHEN\n")
+        elif mb.askyesno("Entfernen", text + "\n\nWirklich entfernen?", parent=self):
+            self.run(["entfernen", self.g.name, ref, "--ja"])
+
+    def exportieren(self, wo):
+        if wo == "o":
+            sel = self.orig_selected()
+            if not sel:
+                return
+            o = sel[0]
+            als = "original"
+            name = o["datei"].split("_", 1)[-1]
+            if o["art"] in ("sgo", "sgo_fremd"):
+                r = mb.askyesnocancel("Exportieren", "SGO als Flash-Abbild (BIN) entpacken?\n\n"
+                                                     "Ja = BIN, Nein = SGO unveraendert", parent=self)
+                if r is None:
+                    return
+                if r:
+                    als, name = "bin", os.path.splitext(name)[0] + ".bin"
+            ref = o["id"]
+        else:
+            sel = self.selected()
+            if not sel:
+                return
+            s0 = sel[0]
+            als, name = "bin", f"{self.g.name}_{s0['name']}.bin"
+            if s0.get("sgo"):
+                r = mb.askyesnocancel("Exportieren", "Als SGO speichern?\n\nJa = SGO, Nein = BIN (Flash-Abbild)",
+                                      parent=self)
+                if r is None:
+                    return
+                if r:
+                    als, name = "sgo", f"{self.g.name}_{s0['name']}.sgo"
+            ref = s0["id"]
+        ziel = ask_save(parent=self, title="Exportieren", initialfile=name)
+        if ziel:
+            self.run(["export", self.g.name, ref, ziel, "--als", als])
 
     def selected(self):
         return [self.g.stand(i) for i in self.stv.selection()] if self.g else []
@@ -1005,6 +1085,11 @@ class App(tk.Tk):
 
         reasons = []
         st(self.b_import, g, None)
+        osel = self.orig_selected() if g else []
+        st(self.b_oexport, len(osel) == 1, None)
+        st(self.b_oweg, len(osel) == 1 and not busy, None)
+        st(self.b_sexport, len(sel) == 1, None)
+        st(self.b_sweg, len(sel) == 1 and not busy, None)
         st(self.b_new, g and g.flash_originale(), "Neuer Stand: erst ein Flash-Original importieren")
         st(self.b_sgo, len(sel) == 1, None)
         st(self.b_diff, len(sel) == 2, None)
