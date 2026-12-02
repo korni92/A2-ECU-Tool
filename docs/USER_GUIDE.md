@@ -60,7 +60,8 @@ Do this **before anything else**. A complete backup is always the flash **and** 
 `Backup: flash oN, EEPROM oM` in green only when both are there. (Some newer ME7.1.1 ECUs also have flash inside
 the CPU. It is normally never touched; this tool does not read it.)
 
-**MED7 – best: boot mode** (ECU opened, see [Hardware](../README.md#hardware)):
+**MED7 – best: boot mode** (ECU opened, see [Hardware](../README.md#hardware) and the
+[photo of the bridge](TECHNICAL.md#8-med7-boot-mode)):
 1. Tab **Read / Back up** → *In boot mode*: **Read flash**, then **Read EEPROM** (same boot mode session).
 2. Both are imported as originals (`o1`, `o2`, …) with checksum check. The flash original is your **way back**.
 
