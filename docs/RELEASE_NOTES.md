@@ -1,6 +1,7 @@
 ### unreleased
 - **MED7: software version change over OBD proven** – chip erase plus complete BIN (4699 → 5130 on the test ECU,
-  ~22 min, finalized, flash status `00 01 01 00`). Needed because the boot area belongs to the software version
+  ~22 min, finalized, flash status `00 01 01 00`; boot mode read-back byte-identical; EEPROM kept, immobilizer
+  and coding unchanged). Needed because the boot area belongs to the software version
   (see TECHNICAL.md, "changing the software version").
 - Console: status messages no longer stick to the end of the progress line.
 

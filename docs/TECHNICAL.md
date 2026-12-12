@@ -155,7 +155,8 @@ session); the tool reconnects once if the ECU goes quiet during the switch.
 - **Chip erase** (special erase job `00E001`–`00E002`): erases the whole flash including the boot area; the
   programming routines keep running from RAM, so the complete 1 MB (three blocks: 0x800000, 0x810000,
   0x820000) can be written in the same session. Proven 12.12.2026 (4699 → 5130, ~22 min, finalized with the last
-  check). If the connection breaks after the erase, only boot mode helps.
+  check; boot mode read-back byte-identical to the file, boot area included). If the connection breaks after
+  the erase, only boot mode helps.
 
 ### MED7: changing the software version (4628 → 5130)
 
@@ -175,7 +176,8 @@ An SGO (and the normal OBD path) only writes from 0x810000, so a 5130 program wi
 jump to wrong addresses. Programming the boot sector without erasing does not help either (19 of the 24 bytes
 need 0 → 1). A version change therefore needs the complete flash: boot mode, or OBD with **chip erase**
 (*BIN over OBD → Expert+*). The EEPROM layout is the same in 4628 and 5130 (identical page table, same EEPROM
-driver).
+driver). After the change on the test ECU the EEPROM was kept as it was: all page checksums valid, immobilizer,
+VIN and coding unchanged, nothing reset to defaults; only operating data and the event log moved on.
 
 ### 4MV bootloader (Boot4MV r06, from the disassembly – not yet tested on hardware)
 
