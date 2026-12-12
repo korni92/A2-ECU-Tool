@@ -276,6 +276,33 @@ class Geraet:
         """Pruefsummen-Pruefung (nur lesen)."""
         return checksums.check(self.profile.key, img)
 
+    def ident_original(self):
+        """(ident_bytes, original_id) des Ident-Bereichs aus dem ersten Flash-Original (= Identitaet dieses
+        Steuergeraets), oder (None, None)."""
+        p = self.profile
+        if not p.ident_bereich:
+            return None, None
+        org = [o for o in self.flash_originale() if o["art"] == "flash"]
+        if not org:
+            return None, None
+        ia, ie = p.ident_bereich
+        img = self.read_original(org[0]["id"])
+        return bytes(img[ia - p.image_base:ie - p.image_base + 1]), org[0]["id"]
+
+    def ident_setzen(self, img, ident):
+        """Ident-Bereich setzen und - wenn der Bootbereich mitgeschrieben wird - die Ident-Sicherung im
+        Bootbereich gleich mitziehen (sonst kaeme beim naechsten normalen Flashen der alte Ident zurueck).
+        Beide Bereiche zaehlen in keiner Pruefsumme (Multipoint endet bei 0x80FBFF, ROMSYS-Fenster)."""
+        p = self.profile
+        ia, ie = p.ident_bereich
+        out = bytearray(img)
+        out[ia - p.image_base:ie - p.image_base + 1] = ident
+        if p.ident_sicherung:
+            sa, se = p.ident_sicherung
+            n = min(se - sa + 1, len(ident))
+            out[sa - p.image_base:sa - p.image_base + n] = ident[:n]
+        return out
+
     def bootbereich_im_steuergeraet(self):
         """(image, herkunft) mit dem Bootbereich, der vermutlich im Steuergeraet steht: zuletzt erfolgreich
         geflashter Stand (z.B. nach Chip-Erase), sonst erstes Flash-Original. (None, grund) wenn unbekannt."""

@@ -602,7 +602,9 @@ def _obd_bin(g, a, p):
     warn("EXPERTENWEG: komplette BIN ueber OBD. Inhalt und Pruefsummen verantwortest du selbst.")
     say(f"  BIN: {a.bin}, SHA {werkstatt.sha256(bytes(img))[:16]}")
     ps, pe = p.protected[0] - base, p.protected[1] - base + 1
-    quelle = "bin" if chip else a.ident
+    quelle = a.ident or "geraet"
+    if chip and quelle == "original" and org is None:
+        raise WerkstattError("--ident original: kein vollstaendiges Original dieses Steuergeraets importiert")
     if chip:
         fail("CHIP-ERASE: der GESAMTE Flash wird geloescht - auch Bootloader und Ident-Sicherung. Bricht die "
              "Verbindung danach ab, startet das Steuergeraet nicht mehr und laesst sich NUR NOCH IM BOOTMODE "
@@ -613,7 +615,7 @@ def _obd_bin(g, a, p):
         sa, se = p.ident_sicherung
         sich, ident = img[sa - base:se - base + 1], img[ia - base:ie - base + 1]
         n = min(len(sich), len(ident))
-        if not all(x == 0xFF for x in sich) and sich[:n] != ident[:n]:
+        if quelle == "bin" and not all(x == 0xFF for x in sich) and sich[:n] != ident[:n]:
             img[sa - base:sa - base + n] = ident[:n]
             warn(f"Ident-Sicherung 0x{sa:06X} der BIN passte nicht zum Ident 0x{ia:06X} - angeglichen "
                  "(sonst kaeme beim naechsten normalen Flashen der alte Ident zurueck)")
@@ -655,7 +657,9 @@ def _obd_bin(g, a, p):
     nur = (a.schreiben == "aenderungen") and not chip
     if chip:
         layout = ((p.protected[0], p.protected[1]),) + tuple(p.sgo_layout)
-        say("  Schreiben: Chip-Erase, danach alles inkl. Bootbereich; Ident aus der BIN")
+        say("  Schreiben: Chip-Erase, danach alles inkl. Bootbereich; Ident "
+            + {"bin": "aus der BIN", "original": "aus dem Original-Dump (Ident des Steuergeraets bleibt)",
+               "geraet": "aus dem Steuergeraet (vor dem Loeschen gelesen, Ident bleibt)"}[quelle])
     else:
         layout = tuple(p.sektoren_obd) if nur else tuple(p.sgo_layout)
         say(f"  Schreiben: {'nur geaenderte Sektoren (vorher 31 C5 je Sektor)' if nur else 'alles (Force full write)'}")
@@ -663,7 +667,8 @@ def _obd_bin(g, a, p):
             f"{'dem Steuergeraet (im selben Login gelesen)' if quelle == 'geraet' else 'dem Original-Dump'}")
     say(f"  Bei Pruefsummen-Fehler: {dict(abbrechen='abbrechen (vor dem Loeschen)', korrigieren='korrigieren', ohne='OHNE Korrektur flashen')[pol]}")
     new0, _, _ = g.sgo_bauen(bytes(img), f"{g.name}_bin", layout=layout)
-    vorher = [("Ident und ROMSYS-Referenz aus dem Steuergeraet lesen", 4)] if quelle == "geraet" else []
+    vorher = [("Ident aus dem Steuergeraet lesen" if chip else "Ident und ROMSYS-Referenz aus dem Steuergeraet lesen",
+               4)] if quelle == "geraet" else []
     plan = fortschritt.plan_sektoren(new0, p, vorher=vorher, chip_erase=chip, abschluss=not a.ohne_abschluss)
     wort = "CHIPERASE" if chip else "EXPERTE"
     if not a.trocken and not confirm_word("Komplette BIN ueber OBD flashen (Expertenweg).", wort):
@@ -693,16 +698,22 @@ def _obd_bin(g, a, p):
         if quelle == "geraet":
             f._next()
             ident = f.upload(ia, ie - ia + 1)
-            hdr = f.upload(checksums.ROMSYS_HDR, 0x40)
-            tail = f.upload(0x80FFFE, 2)
-            work[ia - base:ie - base + 1] = ident
-            work[checksums.ROMSYS_HDR - base:checksums.ROMSYS_HDR - base + 0x40] = hdr
-            work[0x80FFFE - base:0x80FFFE - base + 2] = tail
+            if chip:
+                work = g.ident_setzen(work, ident)          # Bootbereich kommt aus der BIN, Sicherung mitziehen
+            else:
+                hdr = f.upload(checksums.ROMSYS_HDR, 0x40)
+                tail = f.upload(0x80FFFE, 2)
+                work[ia - base:ie - base + 1] = ident
+                work[checksums.ROMSYS_HDR - base:checksums.ROMSYS_HDR - base + 0x40] = hdr
+                work[0x80FFFE - base:0x80FFFE - base + 2] = tail
             if org is not None and org[ia - base:ie - base + 1] != ident:
                 warn("Ident im Steuergeraet weicht vom importierten Original ab (anderes Geraet?) - "
                      "verwendet wird der Inhalt des Steuergeraets")
         elif quelle == "original":
-            work[ia - base:ie - base + 1] = org[ia - base:ie - base + 1]
+            if chip:
+                work = g.ident_setzen(work, org[ia - base:ie - base + 1])
+            else:
+                work[ia - base:ie - base + 1] = org[ia - base:ie - base + 1]
         chk = checksums.check(p.key, bytes(work))
         r = report_cs(chk, "Pruefsumme mit den Sollwerten " + ("der BIN (Bootbereich wird geschrieben)" if chip
                                                                else "des Steuergeraets"))
@@ -1104,6 +1115,34 @@ def _boot_eeprom(g, a, boot, tool, port):
     return 0 if same else 1
 
 
+def _ident_behalten(g, s, quelle):
+    """Bootmode schreibt alles inkl. Ident-Bereich. Mit quelle 'original' wird der Ident dieses
+    Steuergeraets (erstes Flash-Original) uebernommen - als neuer Stand, Staende bleiben unveraenderlich."""
+    p = g.profile
+    if quelle != "original" or not p.ident_bereich:
+        return s
+    ident, oid = g.ident_original()
+    if ident is None:
+        warn("Kein Flash-Original: Ident-Bereich kommt unveraendert aus dem Stand")
+        return s
+    img = g.stand_image(s)
+    neu = g.ident_setzen(img, ident)
+    if bytes(neu) == bytes(img):
+        ok(f"Ident-Bereich wie im Original {oid}")
+        return s
+    name, i = f"{s['name']}_ident_{oid}"[:60], 1
+    while any(x["name"] == name for x in g.staende()):
+        i += 1
+        name = f"{s['name']}_ident_{oid}_{i}"[:60]
+    ia, ie = p.ident_bereich
+    n = g._stand_speichern(name, s["id"], bytes(neu),
+                           [{"art": "ident", "quelle": oid, "bereich": [ia, ie], "sicherung": list(p.ident_sicherung)}],
+                           f"Stand {s['id']} mit Ident aus Original {oid}")
+    ok(f"Ident des Steuergeraets aus Original {oid} uebernommen -> Stand {n['id']} '{n['name']}' "
+       f"(Ident 0x{ia:06X} und Sicherung im Bootbereich; keine Pruefsumme betroffen)")
+    return n
+
+
 def cmd_boot(a):
     from a2ecu import boot
     g = Geraet(ROOT, a.name)
@@ -1157,6 +1196,7 @@ def cmd_boot(a):
         s = g.stand(a.stand)
     else:
         raise WerkstattError("STAND oder --datei angeben")
+    s = _ident_behalten(g, s, getattr(a, "ident", "original"))
     img_path = os.path.join(g.root, "staende", s["ordner"], "image.bin")
     img = g.stand_image(s)
     say(f"  Bootmode schreibt den KOMPLETTEN Flash 0x{p.image_base:06X}-0x{p.image_base + p.image_size - 1:06X} "
@@ -1455,7 +1495,8 @@ def build_parser():
     p.add_argument("--sgo", help="flashen: fertige SGO-Datei direkt (wird als Stand abgelegt)")
     p.add_argument("--bin", help="flashen (Experte): komplette BIN ueber OBD, Bootbereich bleibt unberuehrt")
     p.add_argument("--ident", choices=["geraet", "original", "bin"], default="geraet",
-                   help="--bin: Ident-Bereich aus dem Steuergeraet lesen (Standard) oder aus dem Original-Dump")
+                   help="--bin: Ident-Bereich (Seriennummer/Ident des Steuergeraets) aus dem Steuergeraet lesen "
+                        "(Standard), aus dem Original-Dump, oder - nur mit --chiperase - aus der BIN")
     p.add_argument("--schreiben", choices=["aenderungen", "alles"], default="aenderungen",
                    help="--bin: nur geaenderte Sektoren (Standard) oder alles (Force full write)")
     p.add_argument("--chiperase", action="store_true",
@@ -1499,6 +1540,9 @@ def build_parser():
     p.add_argument("--datei", help="schreiben: komplette BIN inkl. Bootbereich; eeprom-schreiben: EEPROM-Datei (512 Byte)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.add_argument("--bootloader-ok", action="store_true")
+    p.add_argument("--ident", choices=["original", "datei"], default="original",
+                   help="schreiben: Ident-Bereich aus dem ersten Flash-Original dieses Steuergeraets uebernehmen "
+                        "(Standard, Ident bleibt) oder unveraendert aus Stand/Datei")
     p.set_defaults(fn=cmd_boot)
 
     p = sub.add_parser("entfernen", help="Original (oN) oder Stand (sN) endgueltig entfernen")

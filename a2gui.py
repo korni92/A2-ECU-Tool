@@ -483,6 +483,10 @@ class BinObdDialog(Dialog):
         self.r_org.pack(anchor="w")
         if not self.has_org:
             self.r_org.state(["disabled"])
+        self.r_bin = ttk.Radiobutton(idf, text="aus der BIN uebernehmen (nur mit Chip-Erase; Steuergeraet bekommt "
+                                               "den Ident der Datei)", value="bin", variable=self.ident)
+        self.r_bin.pack(anchor="w")
+        self.r_bin.state(["disabled"])
         sf = ttk.LabelFrame(b, text="Schreiben", padding=6)
         sf.grid(row=5, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.schreiben = tk.StringVar(value="aenderungen")
@@ -499,7 +503,8 @@ class BinObdDialog(Dialog):
         xf = ttk.LabelFrame(b, text="Experte+", padding=6)
         xf.grid(row=6, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.chip = tk.BooleanVar(value=False)
-        ttk.Checkbutton(xf, text="Ident ueberschreiben: Chip-Erase und alles inkl. Bootloader aus der BIN schreiben",
+        ttk.Checkbutton(xf, text="Chip-Erase: alles inkl. Bootloader und Bootbereich aus der BIN schreiben "
+                                 "(Softwarewechsel, z.B. 4628 -> 5130)",
                         variable=self.chip, command=self._chip).pack(anchor="w")
         ttk.Label(xf, text="Loescht den GANZEN Flash, auch Bootloader und Ident-Sicherung. Bricht die Verbindung danach "
                            "ab, laesst sich das Steuergeraet NUR NOCH IM BOOTMODE flashen. Nur verwenden, wenn du das "
@@ -523,9 +528,11 @@ class BinObdDialog(Dialog):
 
     def _chip(self):
         st = ["disabled"] if self.chip.get() else ["!disabled"]
-        for w in (self.r_geraet, self.r_aend, self.r_alles, self.c_erzw):
+        for w in (self.r_aend, self.r_alles, self.c_erzw):
             w.state(st)
-        self.r_org.state(st if self.has_org else ["disabled"])
+        self.r_bin.state(["!disabled"] if self.chip.get() else ["disabled"])
+        if not self.chip.get() and self.ident.get() == "bin":
+            self.ident.set("geraet")
 
     def done(self, trocken):
         d = self.datei.get().strip()
@@ -1543,7 +1550,8 @@ class App(tk.Tk):
         if b is None:
             return
         text = (f"Bootmode: der KOMPLETTE Flash von {self.g.name} inkl. Bootbereich wird geloescht und mit {was} "
-                f"beschrieben, danach zurueckgelesen.\nBootbereich: {'GEAENDERT' if b else 'wie Original'}")
+                f"beschrieben, danach zurueckgelesen.\nBootbereich: {'GEAENDERT' if b else 'wie Original'}\n"
+                "Ident-Bereich (Seriennummer/Ident): bleibt der dieses Steuergeraets (aus dem Original)")
         if ConfirmWordDialog(self, "Bootmode schreiben", text, "SCHREIBEN").run():
             self.run(args + gates + b + ["--port", self.port.get()], stdin_text="SCHREIBEN\n")
 

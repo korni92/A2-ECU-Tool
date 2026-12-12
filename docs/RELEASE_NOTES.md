@@ -7,6 +7,10 @@
 - **MED7: SGO/stand flashing checks the software version against the boot area in the ECU** before the login.
   A 5130 SGO on a 4628 ECU (proven on hardware: the application does not start) is now refused with a pointer
   to the chip erase path.
+- **Ident stays on every full write:** chip erase over OBD now keeps the ECU's ident by default (read from the
+  ECU before erasing, or `--ident original`; `--ident bin` takes the file's ident). Boot mode writing takes the
+  ident from the first flash original by default (`--ident datei` to write the file as it is). The ident backup
+  in the boot area (0x80FC00) is updated with it. Ident and backup are in no checksum.
 - Console: status messages no longer stick to the end of the progress line.
 
 ### 0.1.2

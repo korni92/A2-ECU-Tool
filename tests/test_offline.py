@@ -444,17 +444,27 @@ class TestEchteDateien(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc_n = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--ident", "bin"])
-                rc_c = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase"])
+                rc_c = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase", "--ident", "bin"])
+                st_bin = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
+                rc_k = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase"])
+                st_ger = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
+                rc_o = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase",
+                                    "--ident", "original"])
+                st_org = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
                 rc_u = a2tool.main(["obd", "flashen", "t", "--bin", path, "--trocken"])
             out = buf.getvalue()
             self.assertEqual(rc_n, 1)                                     # ohne Chip-Erase nicht moeglich
-            self.assertEqual(rc_c, 0)
+            self.assertEqual((rc_c, rc_k, rc_o), (0, 0, 0))
             self.assertIn("3 Block/Bloecke geschrieben", out)
             self.assertIn("Ident-Sicherung 0x80FC00", out)               # Sicherung angeglichen
-            st = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
-            si = g.stand_image(st)
+            si = g.stand_image(st_bin)                                    # --ident bin: Ident der BIN
             self.assertEqual(si[0x18000:0x18010], b"NEUER-IDENT-0001")
             self.assertEqual(si[0xFC00:0xFC10], b"NEUER-IDENT-0001")
+            for st in (st_ger, st_org):                                   # Standard/original: Ident bleibt
+                si = g.stand_image(st)
+                self.assertEqual(si[0x18000:0x18190], img[0x18000:0x18190])
+                self.assertEqual(si[0xFC00:0xFD90], img[0x18000:0x18190])
+                self.assertEqual(si[0x20000:], img[0x20000:])
             self.assertIn("0 Block/Bloecke geschrieben, 15 waren schon gleich", out)
             self.assertIn("0x1E8=80, 0x1E9=07, 0x1EA=01", out)           # nichts geschrieben -> kein Abschluss
 
@@ -805,6 +815,37 @@ class TestBootbereichImSteuergeraet(unittest.TestCase):
             self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x51)
             g.merke_bootbereich(original=o["id"])                # gelesen: so steht es wirklich drin
             self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x46)
+
+
+class TestIdentBehaltenBootmode(unittest.TestCase):
+    def test_ident_aus_original(self):
+        import io
+        import contextlib
+        import a2tool
+        from a2ecu import werkstatt
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            a = bytearray(b"\xff" * 0x100000)
+            a[0x18000:0x18010] = b"IDENT-STEUERGER1"
+            pa = os.path.join(root, "a.bin")
+            with open(pa, "wb") as f:
+                f.write(a)
+            o = g.importieren(pa, "flash")[0]
+            b = bytearray(a)
+            b[0x18000:0x18010] = b"IDENT-FREMD-5130"
+            b[0x20000] = 0x12
+            s = g._stand_speichern("upd", o["id"], bytes(b), [], "")
+            with contextlib.redirect_stdout(io.StringIO()):
+                n = a2tool._ident_behalten(g, s, "original")
+                n2 = a2tool._ident_behalten(g, s, "datei")
+            self.assertNotEqual(n["id"], s["id"])
+            ni = g.stand_image(n)
+            self.assertEqual(ni[0x18000:0x18010], b"IDENT-STEUERGER1")
+            self.assertEqual(ni[0xFC00:0xFC10], b"IDENT-STEUERGER1")     # Sicherung im Bootbereich mit
+            self.assertEqual(ni[0x20000], 0x12)                          # Rest vom Stand
+            self.assertEqual(n2["id"], s["id"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(a2tool._ident_behalten(g, n, "original")["id"], n["id"])   # schon gleich
 
 
 def types_ns(**kw):
