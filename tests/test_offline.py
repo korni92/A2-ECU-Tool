@@ -739,6 +739,79 @@ class TestBaudFolge(unittest.TestCase):
             os.close(m)
 
 
+class TestSoftwarestandBootbereich(unittest.TestCase):
+    """MED7: SGO-Stand mit fremdem Bootbereich (4628-Steuergeraet, 5130-Stand) muss vor dem Login abbrechen."""
+
+    def setup(self, boot_gleich, cs_ok):
+        import types
+        import a2tool
+        from a2ecu import profiles
+        p = profiles.PROFILES["med7"]
+        geraet_img = bytearray(b"\x11" * p.image_size)
+        stand_img = bytearray(geraet_img)
+        if not boot_gleich:
+            stand_img[0x8000] = 0x22
+        g = types.SimpleNamespace(profile=p, name="t",
+                                  bootbereich_im_steuergeraet=lambda: (bytes(geraet_img), "Original o1"))
+        geprueft = []
+
+        def check(key, img):
+            geprueft.append(img[0x8000])
+            return {"ok": cs_ok, "fehler": [] if cs_ok else ["ROMSYS-Seitensumme falsch"]}
+        alt = a2tool.checksums.check
+        a2tool.checksums.check = check
+        self.addCleanup(setattr, a2tool.checksums, "check", alt)
+        return a2tool, g, bytes(stand_img), geprueft
+
+    def test_gleicher_bootbereich_ohne_pruefung(self):
+        a2tool, g, img, geprueft = self.setup(True, False)
+        a2tool.gate_softwarestand(g, img, types_ns())
+        self.assertEqual(geprueft, [])
+
+    def test_fremder_bootbereich_falsch_bricht_ab(self):
+        a2tool, g, img, geprueft = self.setup(False, False)
+        with self.assertRaises(a2tool.WerkstattError):
+            a2tool.gate_softwarestand(g, img, types_ns())
+        self.assertEqual(geprueft, [0x11])            # geprueft mit dem Bootbereich des Steuergeraets
+
+    def test_fremder_bootbereich_passend_ok(self):
+        a2tool, g, img, geprueft = self.setup(False, True)
+        a2tool.gate_softwarestand(g, img, types_ns())
+
+
+class TestBootbereichImSteuergeraet(unittest.TestCase):
+    """Welcher Bootbereich im Steuergeraet steht: SGO aendert ihn nicht, Chip-Erase/Bootmode/Lesen schon."""
+
+    def test_verfolgung(self):
+        import tempfile
+        from a2ecu import werkstatt
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            a = bytearray(b"\xff" * 0x100000)
+            a[0x8000] = 0x46
+            pa = os.path.join(root, "a.bin")
+            with open(pa, "wb") as f:
+                f.write(a)
+            o = g.importieren(pa, "flash")[0]
+            img, her = g.bootbereich_im_steuergeraet()
+            self.assertEqual(img[0x8000], 0x46)
+            b = bytearray(a)
+            b[0x8000] = 0x51
+            s = g._stand_speichern("neu", o["id"], b, [], "")
+            s = g.stand(s["id"]) if isinstance(s, dict) else g.stand(s)
+            g.merke_geflasht(s, "obd", "ok", "x")                 # SGO: Bootbereich bleibt
+            self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x46)
+            g.merke_geflasht(s, "obd_bin_chiperase", "ok", "x")   # Chip-Erase: jetzt der des Stands
+            self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x51)
+            g.merke_bootbereich(original=o["id"])                # gelesen: so steht es wirklich drin
+            self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x46)
+
+
+def types_ns(**kw):
+    import types
+    return types.SimpleNamespace(**kw)
+
+
 class TestKwp2000Langsam(unittest.TestCase):
     """4MV: Bytes mit Pausen -> lange Antworten duerfen nicht abgeschnitten werden; 0x18-Varianten."""
 

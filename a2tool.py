@@ -71,6 +71,8 @@ ROOT = pfade.werkstatt_standard()
 
 
 def say(t=""):
+    from a2ecu import fortschritt
+    fortschritt.zeile_schliessen()
     print(t, flush=True)
 
 
@@ -182,6 +184,39 @@ def gate_pruefsumme(g, img, a, wort="TROTZDEM"):
             raise Abbruch("Abgebrochen wegen falscher Pruefsumme (nichts geschrieben)")
         warn("Schreiben mit falscher Pruefsumme ausdruecklich bestaetigt")
     return cs
+
+
+def gate_softwarestand(g, img, a):
+    """MED7: Eine SGO schreibt erst ab 0x810000. Der Sektor 0x808000-0x80FFFF gehoert aber zum Softwarestand
+    (ROMSYS-Kopf mit Zeigern ins Programm, Aufrufe ins Programm). Geprueft wird deshalb das, was nach dem
+    Flashen WIRKLICH im Steuergeraet steht: Bootbereich des Steuergeraets + Programm des Stands.
+    Belegt 12.12.2026: 4628-Bootbereich + 5130-Programm -> Multipoint 2 falsch, ROMSYS falsch, startet nicht."""
+    p = g.profile
+    if p.key != "med7":
+        return
+    boot, herkunft = g.bootbereich_im_steuergeraet()
+    if boot is None:
+        warn(f"Bootbereich im Steuergeraet unbekannt ({herkunft}) - ob der Softwarestand dazu passt, kann nicht "
+             "geprueft werden")
+        return
+    ps, pe = p.protected[0] - p.image_base, p.protected[1] - p.image_base + 1
+    if bytes(boot[ps:pe]) == bytes(img[ps:pe]):
+        return
+    ges = bytearray(img)
+    ges[ps:pe] = boot[ps:pe]
+    cs = checksums.check(p.key, bytes(ges))
+    if cs.get("ok") is not False:
+        return
+    fail(f"Softwarestand passt nicht zum Bootbereich im Steuergeraet ({herkunft}):")
+    for t in cs.get("fehler", [])[:4]:
+        say("           " + t)
+    say("  Der Sektor 0x808000-0x80FFFF gehoert zum Softwarestand und steht nicht in der SGO. Mit diesem Stand\n"
+        "  wuerde das Steuergeraet nicht starten (bleibt im Bootloader). Softwarewechsel (z.B. 4628 -> 5130):\n"
+        f"  a2tool obd flashen {g.name} --bin DATEI --chiperase  (Experte+, Bootmode als Fallnetz) oder Bootmode.")
+    if getattr(a, "trocken", False):
+        return
+    raise WerkstattError("Abgebrochen VOR dem Login: Softwarestand und Bootbereich passen nicht zusammen "
+                         "(nichts geschrieben)")
 
 
 def gate_bootbereich(g, img, a):
@@ -418,6 +453,7 @@ def cmd_obd(a):
         if len(data) == p.image_size:
             for r in g.importieren(out, "flash", "OBD gelesen"):
                 ok(f"Original {r['id']} (SHA {r['sha256'][:16]})")
+                g.merke_bootbereich(original=r["id"])     # so steht es wirklich im Steuergeraet
             report_cs(g.pruefe(data), "Pruefsumme des gelesenen Flash")
         log.close()
         return
@@ -451,6 +487,7 @@ def cmd_obd(a):
         raise WerkstattError("STAND oder --sgo DATEI angeben")
     s = g.stand(a.stand)
     x, img = _preflight(g, s, a.experimentell)
+    gate_softwarestand(g, img, a)
     if s.get("bootbereich_abweichend"):
         warn("Der Stand aendert den Bootbereich - das ist NICHT in der SGO enthalten (OBD schreibt den "
              "Bootbereich nie). Bootbereich nur im Bootmode.")
@@ -764,6 +801,7 @@ def _obd_lesen_med7diag(g, a, size):
         return 1
     for r in g.importieren(out, "flash", "OBD gelesen (med7diag)"):
         ok(f"Original {r['id']} (SHA {r['sha256'][:16]})")
+        g.merke_bootbereich(original=r["id"])     # so steht es wirklich im Steuergeraet
     report_cs(g.pruefe(data), "Pruefsumme des gelesenen Flash")
     st.fertig(True, "Lesen abgeschlossen")
 
@@ -1089,6 +1127,7 @@ def cmd_boot(a):
         st(2)
         for r in g.importieren(out, "flash", "Bootmode gelesen"):
             ok(f"{r['id']} SHA {r['sha256'][:16]}")
+            g.merke_bootbereich(original=r["id"])     # so steht es wirklich im Steuergeraet
         with open(out, "rb") as f:
             report_cs(g.pruefe(f.read()), "Pruefsumme des gelesenen Flash")
         st.fertig(True, "Lesen abgeschlossen")

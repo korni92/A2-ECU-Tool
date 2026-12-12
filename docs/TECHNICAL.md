@@ -138,7 +138,8 @@ session); the tool reconnects once if the ECU goes quiet during the switch.
 | Read | `35` addr(3) `00` size(3) → `75 FB` | 250 bytes per `36` |
 
 - **Ident area** 0x818000–0x81818F (serial number and ident of the unit): the bootloader saves it to 0x80FC00
-  before erasing and writes it back – flashing never changes it (except expert chip erase).
+  before erasing and writes it back – flashing never changes it (except chip erase, which takes the ident
+  from the BIN).
 - **The `36` stream parser** (state machine at 0x98A0): skips the text part up to `0x1A` without reading it
   (`[SOURCE]`, `[CHECKSUM]`, `[START_ADDRESS]` are ignored), requires version byte `01`, decrypts the BCB tokens
   with the key "GEHEIM", only decrypts the 24-bit sum of the end token (no check), and writes word by word:
@@ -151,6 +152,38 @@ session); the tool reconnects once if the ECU goes quiet during the switch.
   written (a small change: 1–2 min). Full flash: ~25 min (128 bytes per block) or ~17 min (250 bytes).
 - The application only starts after the ROMSYS check of the bootloader passes; with a bad checksum the ECU
   stays in the bootloader and can be flashed again over OBD.
+- **Chip erase** (special erase job `00E001`–`00E002`): erases the whole flash including the boot area; the
+  programming routines keep running from RAM, so the complete 1 MB (three blocks: 0x800000, 0x810000,
+  0x820000) can be written in the same session. Proven 12.12.2026 in both directions (4699 → 5130 and
+  5130 → 4628, ~22 min each, finalized with the last check; boot mode read-back byte-identical to the file, boot area included). If the connection breaks after
+  the erase, only boot mode helps.
+
+### MED7: changing the software version (4628 → 5130)
+
+The boot area is not identical between software versions. The last 32 KB sector 0x808000–0x80FFFF holds,
+besides bootloader code, parts that were linked together with the program: the ROMSYS header (pointers into
+the program and its target sums) and code that calls program functions directly. 4628 and 5130 differ there
+in 24 bytes, for example:
+
+| Place | 4628 | 5130 |
+|---|---|---|
+| header 0x808010 → table | 0x829E0E | 0x829E8A |
+| header 0x808000 → function | 0x8D7AB0 | 0x8DABD0 |
+| call at 0x80DE7E | `CALLS 82h, 37B2h` | `CALLS 82h, 37B6h` |
+| data addresses at 0x80DB00 ff. | 0x812EEE … | 0x812EFE … |
+
+An SGO (and the normal OBD path) only writes from 0x810000, so a 5130 program with the 4628 boot area would
+jump to wrong addresses. Confirmed on 12.12.2026: after flashing a 5130 SGO onto a 4628 ECU, the boot mode dump
+was exactly "4628 boot area + 5130 program" – multipoint wrong for 0x808000–0x80BFFF and 0x80C000–0x80FBFF,
+ROMSYS page sum wrong, the application does not start (the bootloader stays reachable over OBD). The tool now
+checks this before the login: it combines the boot area that is in the ECU (last flashed version, otherwise
+the original) with the program of the version and refuses the SGO path if the checksums do not hold. Programming the boot sector without erasing does not help either (19 of the 24 bytes
+need 0 → 1). A version change therefore needs the complete flash: boot mode, or OBD with **chip erase**
+(*BIN over OBD → Expert+*). The EEPROM layout is the same in 4628 and 5130 (identical page table, same EEPROM
+driver). After the change on the test ECU the EEPROM was kept as it was: all page checksums valid, immobilizer,
+VIN and coding unchanged, nothing reset to defaults; only operating data and the event log moved on. The same
+after the way back to 4628. EEPROM page 28/29 holds the ident of the software that ran last (`4699`, later
+`5130`). Under 5130 the bench ECU additionally reports P2205 (NOx sensor heater), which 4628 does not monitor.
 
 ### 4MV bootloader (Boot4MV r06, from the disassembly – not yet tested on hardware)
 
@@ -230,6 +263,7 @@ Boot mode is the way back when the bootloader itself is damaged. The 4MV has no 
 | Read flash over OBD | proven (identical to boot mode dump) | implemented, untested |
 | Flash SGO over OBD | proven (safe and fast mode) | implemented, untested |
 | Complete BIN over OBD (changes only / all) | proven | – |
+| Complete BIN over OBD with chip erase (incl. boot area, version change 4699 → 5130 → 4628) | **proven** (12.12.2026) | – |
 | SGO with the built-in template | blocks identical to the original-template SGO; flashing still to be confirmed | – |
 | Boot mode flash + EEPROM read/write | proven | – |
 | Finalizing / forced finalizing after read | proven | – |

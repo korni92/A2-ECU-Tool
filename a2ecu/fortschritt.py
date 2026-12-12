@@ -10,6 +10,16 @@ Ausgabeformat (die GUI liest es mit):
 """
 import time
 
+_ZEILE_OFFEN = [False]      # laufende Fortschrittszeile ohne Zeilenende auf stdout
+
+
+def zeile_schliessen(out=None):
+    """Vor einer normalen Meldung: offene Fortschrittszeile mit Zeilenende abschliessen
+    (sonst klebt z.B. 'Pruefroutine ...' hinten an 'noch ca. 21.0 min')."""
+    if _ZEILE_OFFEN[0]:
+        _ZEILE_OFFEN[0] = False
+        (out or (lambda s, end="\n": print(s, end=end, flush=True)))("")
+
 
 class Plan:
     def __init__(self, steps, out=None, min_interval=0.5):
@@ -45,6 +55,7 @@ class Plan:
         if 0 <= self.cur < i:
             self.frac = 1.0
         self.cur, self.frac = i, 0.0
+        zeile_schliessen(self.out)
         self.out(f"  [Schritt {i + 1}/{len(self.steps)}] {self.steps[i][0]}")
         self._line(force=True)
 
@@ -71,8 +82,10 @@ class Plan:
             eta = f" | noch ca. {rest / 60:4.1f} min"
         self.out(f"\r  Gesamt {pct:3d} % | Schritt {self.cur + 1}/{len(self.steps)} {int(self.frac * 100):3d} %{eta}",
                  end="")
+        _ZEILE_OFFEN[0] = True
         if force:
             self.out("")
+            _ZEILE_OFFEN[0] = False
 
     def finish(self, ok=True, text=""):
         if ok:
@@ -81,6 +94,7 @@ class Plan:
             self.out(f"  [Fertig] {text}".rstrip())
         else:
             self.out("")
+            _ZEILE_OFFEN[0] = False
             self.out(f"  [Abbruch] {text}".rstrip())
 
 
