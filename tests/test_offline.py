@@ -779,6 +779,34 @@ class TestSoftwarestandBootbereich(unittest.TestCase):
         a2tool.gate_softwarestand(g, img, types_ns())
 
 
+class TestBootbereichImSteuergeraet(unittest.TestCase):
+    """Welcher Bootbereich im Steuergeraet steht: SGO aendert ihn nicht, Chip-Erase/Bootmode/Lesen schon."""
+
+    def test_verfolgung(self):
+        import tempfile
+        from a2ecu import werkstatt
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            a = bytearray(b"\xff" * 0x100000)
+            a[0x8000] = 0x46
+            pa = os.path.join(root, "a.bin")
+            with open(pa, "wb") as f:
+                f.write(a)
+            o = g.importieren(pa, "flash")[0]
+            img, her = g.bootbereich_im_steuergeraet()
+            self.assertEqual(img[0x8000], 0x46)
+            b = bytearray(a)
+            b[0x8000] = 0x51
+            s = g._stand_speichern("neu", o["id"], b, [], "")
+            s = g.stand(s["id"]) if isinstance(s, dict) else g.stand(s)
+            g.merke_geflasht(s, "obd", "ok", "x")                 # SGO: Bootbereich bleibt
+            self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x46)
+            g.merke_geflasht(s, "obd_bin_chiperase", "ok", "x")   # Chip-Erase: jetzt der des Stands
+            self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x51)
+            g.merke_bootbereich(original=o["id"])                # gelesen: so steht es wirklich drin
+            self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x46)
+
+
 def types_ns(**kw):
     import types
     return types.SimpleNamespace(**kw)

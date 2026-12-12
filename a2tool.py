@@ -453,6 +453,7 @@ def cmd_obd(a):
         if len(data) == p.image_size:
             for r in g.importieren(out, "flash", "OBD gelesen"):
                 ok(f"Original {r['id']} (SHA {r['sha256'][:16]})")
+                g.merke_bootbereich(original=r["id"])     # so steht es wirklich im Steuergeraet
             report_cs(g.pruefe(data), "Pruefsumme des gelesenen Flash")
         log.close()
         return
@@ -800,6 +801,7 @@ def _obd_lesen_med7diag(g, a, size):
         return 1
     for r in g.importieren(out, "flash", "OBD gelesen (med7diag)"):
         ok(f"Original {r['id']} (SHA {r['sha256'][:16]})")
+        g.merke_bootbereich(original=r["id"])     # so steht es wirklich im Steuergeraet
     report_cs(g.pruefe(data), "Pruefsumme des gelesenen Flash")
     st.fertig(True, "Lesen abgeschlossen")
 
@@ -1125,6 +1127,7 @@ def cmd_boot(a):
         st(2)
         for r in g.importieren(out, "flash", "Bootmode gelesen"):
             ok(f"{r['id']} SHA {r['sha256'][:16]}")
+            g.merke_bootbereich(original=r["id"])     # so steht es wirklich im Steuergeraet
         with open(out, "rb") as f:
             report_cs(g.pruefe(f.read()), "Pruefsumme des gelesenen Flash")
         st.fertig(True, "Lesen abgeschlossen")

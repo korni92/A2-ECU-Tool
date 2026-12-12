@@ -279,16 +279,16 @@ class Geraet:
     def bootbereich_im_steuergeraet(self):
         """(image, herkunft) mit dem Bootbereich, der vermutlich im Steuergeraet steht: zuletzt erfolgreich
         geflashter Stand (z.B. nach Chip-Erase), sonst erstes Flash-Original. (None, grund) wenn unbekannt."""
-        im = self.meta.get("im_steuergeraet") or {}
-        sid = im.get("stand") or ""
-        if sid.startswith("UNSICHER"):
+        bb = self.meta.get("bootbereich") or {}
+        try:
+            if bb.get("stand"):
+                return self.stand_image(self.stand(bb["stand"])), f"Stand {bb['stand']} (zuletzt geflasht)"
+            if bb.get("original"):
+                return self.read_original(bb["original"]), f"Original {bb['original']}"
+        except Exception:
+            pass
+        if (self.meta.get("im_steuergeraet") or {}).get("stand", "").startswith("UNSICHER") and bb.get("unsicher"):
             return None, "letzter Flashvorgang unsicher"
-        if sid:
-            try:
-                s = self.stand(sid)
-                return self.stand_image(s), f"Stand {sid} (zuletzt geflasht)"
-            except Exception:
-                pass
         org = [o for o in self.flash_originale() if o["art"] == "flash"]
         if org:
             return self.read_original(org[0]["id"]), f"Original {org[0]['id']}"
@@ -475,10 +475,19 @@ class Geraet:
         with open(os.path.join(self.root, "staende", s["ordner"], "stand.json"), "w", encoding="utf-8") as f:
             json.dump(s, f, indent=2, ensure_ascii=False)
 
+    def merke_bootbereich(self, stand=None, original=None, unsicher=False):
+        """Welcher Bootbereich steht im Steuergeraet? Nur Wege, die ihn wirklich schreiben (Chip-Erase,
+        Bootmode) oder lesen (Flash aus dem Steuergeraet gelesen), aendern das - eine SGO nicht."""
+        self.meta["bootbereich"] = {"stand": stand, "original": original, "unsicher": unsicher, "seit": now()}
+        self.save()
+
     def merke_geflasht(self, s, methode, ergebnis, protokoll, unveraendert=False):
         """unveraendert=True: Abbruch, bevor geloescht wurde - Steuergeraet-Inhalt bleibt wie vorher."""
         s["geflasht"].append({"zeit": now(), "methode": methode, "ergebnis": ergebnis, "protokoll": protokoll})
         self._save_stand(s)
+        if methode in ("obd_bin_chiperase", "bootmode") and not unveraendert:
+            self.meta["bootbereich"] = {"stand": s["id"] if ergebnis == "ok" else None, "original": None,
+                                        "unsicher": ergebnis != "ok", "seit": now()}
         if ergebnis == "ok":
             self.meta["im_steuergeraet"] = {"stand": s["id"], "sha256": s["sha256"], "seit": now(), "methode": methode}
         elif not unveraendert:
