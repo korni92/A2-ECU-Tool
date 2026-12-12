@@ -71,6 +71,8 @@ ROOT = pfade.werkstatt_standard()
 
 
 def say(t=""):
+    from a2ecu import fortschritt
+    fortschritt.zeile_schliessen()
     print(t, flush=True)
 
 

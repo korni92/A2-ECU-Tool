@@ -129,6 +129,10 @@ PROFILES = {
             "kein Bit 1 zurueckgeblieben).",
             "  Nach dem Neustart prueft der Bootloader die ROMSYS-Seitensumme (Kopf 0x808000) und "
             "startet erst dann die Anwendung.",
+            "Chip-Erase am Geraet erprobt (12.12.2026, 20261212_135413_obd_bin): 4699 -> 5130 komplett ueber OBD, "
+            "3 Bloecke 0x800000/0x810000/0x820000, ~22 min, Abschluss mit der letzten Pruefung, Flash-Status "
+            "00 01 01 00. Softwarewechsel braucht das: Sektor 0x808000-0x80FFFF ist mit dem Programm gelinkt "
+            "(ROMSYS-Kopf-Zeiger, CALLS ins Programm), 4628 und 5130 weichen dort in 24 Byte ab.",
         ]),
     "me7": Profile(
         key="me7", title="Bosch ME7.1.1 (Referenz A3 3.2 DQ)",

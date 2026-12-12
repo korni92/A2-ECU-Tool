@@ -125,8 +125,10 @@ Tab **Expert** → **BIN via OBD ...** (MED7). For tuning files and other comple
   - *fix*: the tool corrects the checksums.
   - *flash without fixing*: your responsibility; the application may not start (the ECU then stays in the
     bootloader and can be flashed again).
-- **Expert+: overwrite ident** – chip erase, then everything including bootloader and ident from the BIN. If the
-  connection breaks afterwards, **only boot mode** can recover the ECU.
+- **Expert+: chip erase** – erases everything, then writes the complete BIN including bootloader, boot area and
+  ident. This is the OBD way to **change the software version** (e.g. MED7 4628 → 5130, proven, ~22 min): the
+  boot area belongs to the software version, so the normal path is not enough. If the connection breaks after
+  the erase, **only boot mode** can recover the ECU – use it on the bench with boot mode ready.
 
 **Dry run** first, then **Flash ...** and type `EXPERTE` (`CHIPERASE` for Expert+). Every BIN is stored as a
 version before anything is erased.

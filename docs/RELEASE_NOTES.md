@@ -1,3 +1,9 @@
+### unreleased
+- **MED7: software version change over OBD proven** – chip erase plus complete BIN (4699 → 5130 on the test ECU,
+  ~22 min, finalized, flash status `00 01 01 00`). Needed because the boot area belongs to the software version
+  (see TECHNICAL.md, "changing the software version").
+- Console: status messages no longer stick to the end of the progress line.
+
 ### 0.1.2
 - **Magneti Marelli 4MV: diagnostics work** – proven in a car (A2 1.4 BBY, 036906034CA 5949): identification,
   read and clear fault memory. What the 4MV needed (found in its application code and car logs):
