@@ -4,6 +4,9 @@
   ~22 min, finalized, flash status `00 01 01 00`; boot mode read-back byte-identical; EEPROM kept, immobilizer
   and coding unchanged). Needed because the boot area belongs to the software version
   (see TECHNICAL.md, "changing the software version").
+- **MED7: SGO/stand flashing checks the software version against the boot area in the ECU** before the login.
+  A 5130 SGO on a 4628 ECU (proven on hardware: the application does not start) is now refused with a pointer
+  to the chip erase path.
 - Console: status messages no longer stick to the end of the progress line.
 
 ### 0.1.2

@@ -276,6 +276,24 @@ class Geraet:
         """Pruefsummen-Pruefung (nur lesen)."""
         return checksums.check(self.profile.key, img)
 
+    def bootbereich_im_steuergeraet(self):
+        """(image, herkunft) mit dem Bootbereich, der vermutlich im Steuergeraet steht: zuletzt erfolgreich
+        geflashter Stand (z.B. nach Chip-Erase), sonst erstes Flash-Original. (None, grund) wenn unbekannt."""
+        im = self.meta.get("im_steuergeraet") or {}
+        sid = im.get("stand") or ""
+        if sid.startswith("UNSICHER"):
+            return None, "letzter Flashvorgang unsicher"
+        if sid:
+            try:
+                s = self.stand(sid)
+                return self.stand_image(s), f"Stand {sid} (zuletzt geflasht)"
+            except Exception:
+                pass
+        org = [o for o in self.flash_originale() if o["art"] == "flash"]
+        if org:
+            return self.read_original(org[0]["id"]), f"Original {org[0]['id']}"
+        return None, "kein Flash-Original importiert"
+
     def bootbereich_abweichung(self, img):
         """Anzahl Bytes im Bootbereich, die vom ersten Flash-Original abweichen (0 = gleich)."""
         org = [o for o in self.flash_originale() if o["art"] == "flash"]

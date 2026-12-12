@@ -173,7 +173,11 @@ in 24 bytes, for example:
 | data addresses at 0x80DB00 ff. | 0x812EEE … | 0x812EFE … |
 
 An SGO (and the normal OBD path) only writes from 0x810000, so a 5130 program with the 4628 boot area would
-jump to wrong addresses. Programming the boot sector without erasing does not help either (19 of the 24 bytes
+jump to wrong addresses. Confirmed on 12.12.2026: after flashing a 5130 SGO onto a 4628 ECU, the boot mode dump
+was exactly "4628 boot area + 5130 program" – multipoint wrong for 0x808000–0x80BFFF and 0x80C000–0x80FBFF,
+ROMSYS page sum wrong, the application does not start (the bootloader stays reachable over OBD). The tool now
+checks this before the login: it combines the boot area that is in the ECU (last flashed version, otherwise
+the original) with the program of the version and refuses the SGO path if the checksums do not hold. Programming the boot sector without erasing does not help either (19 of the 24 bytes
 need 0 → 1). A version change therefore needs the complete flash: boot mode, or OBD with **chip erase**
 (*BIN over OBD → Expert+*). The EEPROM layout is the same in 4628 and 5130 (identical page table, same EEPROM
 driver). After the change on the test ECU the EEPROM was kept as it was: all page checksums valid, immobilizer,
