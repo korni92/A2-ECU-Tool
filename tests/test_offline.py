@@ -444,17 +444,27 @@ class TestEchteDateien(unittest.TestCase):
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 rc_n = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--ident", "bin"])
-                rc_c = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase"])
+                rc_c = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase", "--ident", "bin"])
+                st_bin = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
+                rc_k = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase"])
+                st_ger = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
+                rc_o = a2tool.main(["obd", "flashen", "t", "--bin", kp, "--trocken", "--chiperase",
+                                    "--ident", "original"])
+                st_org = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
                 rc_u = a2tool.main(["obd", "flashen", "t", "--bin", path, "--trocken"])
             out = buf.getvalue()
             self.assertEqual(rc_n, 1)                                     # ohne Chip-Erase nicht moeglich
-            self.assertEqual(rc_c, 0)
+            self.assertEqual((rc_c, rc_k, rc_o), (0, 0, 0))
             self.assertIn("3 Block/Bloecke geschrieben", out)
             self.assertIn("Ident-Sicherung 0x80FC00", out)               # Sicherung angeglichen
-            st = [x for x in g.staende() if x["name"].startswith("bin_klon")][-1]
-            si = g.stand_image(st)
+            si = g.stand_image(st_bin)                                    # --ident bin: Ident der BIN
             self.assertEqual(si[0x18000:0x18010], b"NEUER-IDENT-0001")
             self.assertEqual(si[0xFC00:0xFC10], b"NEUER-IDENT-0001")
+            for st in (st_ger, st_org):                                   # Standard/original: Ident bleibt
+                si = g.stand_image(st)
+                self.assertEqual(si[0x18000:0x18190], img[0x18000:0x18190])
+                self.assertEqual(si[0xFC00:0xFD90], img[0x18000:0x18190])
+                self.assertEqual(si[0x20000:], img[0x20000:])
             self.assertIn("0 Block/Bloecke geschrieben, 15 waren schon gleich", out)
             self.assertIn("0x1E8=80, 0x1E9=07, 0x1EA=01", out)           # nichts geschrieben -> kein Abschluss
 
@@ -805,6 +815,74 @@ class TestBootbereichImSteuergeraet(unittest.TestCase):
             self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x51)
             g.merke_bootbereich(original=o["id"])                # gelesen: so steht es wirklich drin
             self.assertEqual(g.bootbereich_im_steuergeraet()[0][0x8000], 0x46)
+
+
+class TestIdentBehaltenBootmode(unittest.TestCase):
+    def test_ident_aus_original(self):
+        import io
+        import contextlib
+        import a2tool
+        from a2ecu import werkstatt
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "t", "med7")
+            a = bytearray(b"\xff" * 0x100000)
+            a[0x18000:0x18010] = b"IDENT-STEUERGER1"
+            pa = os.path.join(root, "a.bin")
+            with open(pa, "wb") as f:
+                f.write(a)
+            o = g.importieren(pa, "flash")[0]
+            b = bytearray(a)
+            b[0x18000:0x18010] = b"IDENT-FREMD-5130"
+            b[0x20000] = 0x12
+            s = g._stand_speichern("upd", o["id"], bytes(b), [], "")
+            with contextlib.redirect_stdout(io.StringIO()):
+                n = a2tool._ident_behalten(g, s, "original")
+                n2 = a2tool._ident_behalten(g, s, "datei")
+            self.assertNotEqual(n["id"], s["id"])
+            ni = g.stand_image(n)
+            self.assertEqual(ni[0x18000:0x18010], b"IDENT-STEUERGER1")
+            self.assertEqual(ni[0xFC00:0xFC10], b"IDENT-STEUERGER1")     # Sicherung im Bootbereich mit
+            self.assertEqual(ni[0x20000], 0x12)                          # Rest vom Stand
+            self.assertEqual(n2["id"], s["id"])
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(a2tool._ident_behalten(g, n, "original")["id"], n["id"])   # schon gleich
+
+
+class TestEepromFgn(unittest.TestCase):
+    """Fahrgestellnummer im MED7-EEPROM: nur Seiten 11-14, Pruefsummen nachgezogen, Immo unberuehrt."""
+
+    def bild(self):
+        import med7diag as d
+        img = bytearray(512)
+        txt = {11: b"\x05\x07\x00\x00\x10WAUZZ\x01\x00\x00\x00", 12: b"\x05\x07\x00\x00\x10WAUZZ\x01\x00\x00\x00",
+               13: b"Z8ZX3N000418A\x01", 14: b"Z8ZX3N000418A\x01", 15: b"UZ7Z0B2057759\x01",
+               16: b"UZ7Z0B2057759\x01", 3: bytes(range(1, 15)), 4: bytes(range(1, 15))}
+        for pg in range(32):
+            o = pg * 16
+            img[o:o + 14] = txt.get(pg, bytes(14))
+            c = d.page_checksum(img[o:o + 16], pg, d.PAGE_DESCRIPTORS[pg])
+            img[o + 14], img[o + 15] = c & 0xFF, c >> 8
+        return bytes(img)
+
+    def test_lesen_und_setzen(self):
+        from a2ecu import eeprom
+        img = self.bild()
+        self.assertEqual(eeprom.fgn_lesen(img), ("WAUZZZ8ZX3N000418", "AUZ7Z0B2057759", True))
+        neu, diff = eeprom.setze_fgn(img, "wvwzzz6xzwz123456")
+        self.assertEqual(eeprom.fgn_lesen(neu), ("WVWZZZ6XZWZ123456", "AUZ7Z0B2057759", True))
+        self.assertEqual({i // 16 for i, _, _ in diff}, {11, 12, 13, 14})
+        self.assertEqual(eeprom.pruefe(neu)[1], [] if not eeprom.pruefe(img)[1] else eeprom.pruefe(img)[1])
+        self.assertEqual(neu[3 * 16:5 * 16], img[3 * 16:5 * 16])           # Immo-Seiten unveraendert
+        self.assertEqual(neu[15 * 16:17 * 16], img[15 * 16:17 * 16])       # Wegfahrsperren-Kennung unveraendert
+
+    def test_ungueltig(self):
+        from a2ecu import eeprom
+        img = self.bild()
+        for v in ("WAUZZZ8ZX3N00041", "WAUZZZ8ZX3N00041O", "WAUZZZ8ZX3N0004I8"):
+            with self.assertRaises(ValueError):
+                eeprom.setze_fgn(img, v)
+        with self.assertRaises(ValueError):                              # anderes Layout: nichts aendern
+            eeprom.setze_fgn(bytes(512), "WAUZZZ8ZX3N000418")
 
 
 def types_ns(**kw):

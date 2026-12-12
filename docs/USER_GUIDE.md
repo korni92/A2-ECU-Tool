@@ -60,6 +60,9 @@ Do this **before anything else**. A complete backup is always the flash **and** 
 `Backup: flash oN, EEPROM oM` in green only when both are there. (Some newer ME7.1.1 ECUs also have flash inside
 the CPU. It is normally never touched; this tool does not read it.)
 
+Boot mode writing (*Expert → write version/BIN in boot mode*) also keeps the ECU's ident by default: it is
+taken from the first flash original and stored as a new version (`--ident datei` writes the file as it is).
+
 **MED7 – best: boot mode** (ECU opened, see [Hardware](../README.md#hardware) and the
 [photo of the bridge](TECHNICAL.md#8-med7-boot-mode)):
 1. Tab **Read / Back up** → *In boot mode*: **Read flash**, then **Read EEPROM** (same boot mode session).
@@ -125,10 +128,14 @@ Tab **Expert** → **BIN via OBD ...** (MED7). For tuning files and other comple
   - *fix*: the tool corrects the checksums.
   - *flash without fixing*: your responsibility; the application may not start (the ECU then stays in the
     bootloader and can be flashed again).
-- **Expert+: chip erase** – erases everything, then writes the complete BIN including bootloader, boot area and
-  ident. This is the OBD way to **change the software version** (e.g. MED7 4628 → 5130, proven, ~22 min): the
-  boot area belongs to the software version, so the normal path is not enough. If the connection breaks after
-  the erase, **only boot mode** can recover the ECU – use it on the bench with boot mode ready.
+- **Expert+: chip erase** – erases everything, then writes the complete BIN including bootloader and boot area.
+  This is the OBD way to **change the software version** (e.g. MED7 4628 → 5130, proven, ~22 min): the boot
+  area belongs to the software version, so the normal path is not enough. If the connection breaks after the
+  erase, **only boot mode** can recover the ECU – use it on the bench with boot mode ready.
+- **Ident area** (serial number/ident, 0x818000–0x81818F): by default the ECU **keeps its own ident** on every
+  path – read from the ECU in the same login, or taken from the original dump. With chip erase you can choose
+  *take from the BIN* instead. The tool also updates the bootloader's ident backup (0x80FC00) so a later normal
+  flash does not bring back another ident. Neither area is part of any checksum.
 
 **Dry run** first, then **Flash ...** and type `EXPERTE` (`CHIPERASE` for Expert+). Every BIN is stored as a
 version before anything is erased.
@@ -143,8 +150,15 @@ Tab **Expert** → *Write in boot mode* (MED7, ECU opened, boot mode entered as 
 - **Write EEPROM ...**:
   - *Change flash status*: set flags, logins and/or programmings (empty = unchanged). The EEPROM is read first and
     stored as backup; only these bytes and their page checksums change (both copies, page 30 and 31).
+  - *Enter VIN*: e.g. after fitting a **donor EEPROM**. Only the VIN changes (pages 11–14, both copies, page
+    checksums); the immobilizer data and the immobilizer ID stay untouched. Command line:
+    `a2tool boot eeprom-schreiben NAME --fgn WAUZZZ8Z…`.
   - *Complete EEPROM file*: e.g. restore a backup.
   - Type `EEPROM`. Afterwards it is read back and compared byte by byte.
+
+**EEPROM file without the ECU** (e.g. donor EEPROM on a programmer/clip): `a2tool eeprom zeige FILE` shows flash
+status, VIN and immobilizer ID; `a2tool eeprom fgn FILE VIN` writes a new file with the VIN changed (the source
+file is never overwritten). MED7 (95040, 512 bytes) only.
 
 ## 8. Flash status explained (MED7)
 

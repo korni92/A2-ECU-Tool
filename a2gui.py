@@ -483,6 +483,10 @@ class BinObdDialog(Dialog):
         self.r_org.pack(anchor="w")
         if not self.has_org:
             self.r_org.state(["disabled"])
+        self.r_bin = ttk.Radiobutton(idf, text="aus der BIN uebernehmen (nur mit Chip-Erase; Steuergeraet bekommt "
+                                               "den Ident der Datei)", value="bin", variable=self.ident)
+        self.r_bin.pack(anchor="w")
+        self.r_bin.state(["disabled"])
         sf = ttk.LabelFrame(b, text="Schreiben", padding=6)
         sf.grid(row=5, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.schreiben = tk.StringVar(value="aenderungen")
@@ -499,7 +503,8 @@ class BinObdDialog(Dialog):
         xf = ttk.LabelFrame(b, text="Experte+", padding=6)
         xf.grid(row=6, column=0, columnspan=3, sticky="we", pady=(8, 0))
         self.chip = tk.BooleanVar(value=False)
-        ttk.Checkbutton(xf, text="Ident ueberschreiben: Chip-Erase und alles inkl. Bootloader aus der BIN schreiben",
+        ttk.Checkbutton(xf, text="Chip-Erase: alles inkl. Bootloader und Bootbereich aus der BIN schreiben "
+                                 "(Softwarewechsel, z.B. 4628 -> 5130)",
                         variable=self.chip, command=self._chip).pack(anchor="w")
         ttk.Label(xf, text="Loescht den GANZEN Flash, auch Bootloader und Ident-Sicherung. Bricht die Verbindung danach "
                            "ab, laesst sich das Steuergeraet NUR NOCH IM BOOTMODE flashen. Nur verwenden, wenn du das "
@@ -523,9 +528,11 @@ class BinObdDialog(Dialog):
 
     def _chip(self):
         st = ["disabled"] if self.chip.get() else ["!disabled"]
-        for w in (self.r_geraet, self.r_aend, self.r_alles, self.c_erzw):
+        for w in (self.r_aend, self.r_alles, self.c_erzw):
             w.state(st)
-        self.r_org.state(st if self.has_org else ["disabled"])
+        self.r_bin.state(["!disabled"] if self.chip.get() else ["disabled"])
+        if not self.chip.get() and self.ident.get() == "bin":
+            self.ident.set("geraet")
 
     def done(self, trocken):
         d = self.datei.get().strip()
@@ -563,18 +570,25 @@ class EepromBootDialog(Dialog):
                                     ("0x1EA abgeschlossene Programmierungen (leer = unveraendert)", self.prog)), 1):
             ttk.Label(b, text=t).grid(row=i, column=0, sticky="w", padx=(20, 6))
             ttk.Entry(b, textvariable=v, width=8).grid(row=i, column=1, sticky="w")
+        ttk.Radiobutton(b, text="Fahrgestellnummer eintragen (z.B. Spender-EEPROM; nur die FGN, Seiten 11-14 und "
+                                "deren Pruefsummen - Wegfahrsperren-Daten bleiben unberuehrt)",
+                        value="fgn", variable=self.art).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.fgn = tk.StringVar()
+        e = ttk.Entry(b, textvariable=self.fgn, width=22)
+        e.grid(row=5, column=0, sticky="w", padx=(20, 6))
+        e.bind("<FocusIn>", lambda *_: self.art.set("fgn"))
         ttk.Radiobutton(b, text="komplette EEPROM-Datei (512 Byte) schreiben, z.B. eine Sicherung",
-                        value="datei", variable=self.art).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+                        value="datei", variable=self.art).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.datei = tk.StringVar()
-        ttk.Entry(b, textvariable=self.datei, width=50).grid(row=5, column=0, sticky="we", padx=(20, 6))
+        ttk.Entry(b, textvariable=self.datei, width=50).grid(row=7, column=0, sticky="we", padx=(20, 6))
         ttk.Button(b, text="...", width=3, command=lambda: (self.datei.set(ask_open(
             parent=self, title="EEPROM-Datei", filetypes=[("EEPROM", "*.bin *.BIN"), ("alle", "*")]) or self.datei.get()),
-            self.art.set("datei"))).grid(row=5, column=1, sticky="w")
+            self.art.set("datei"))).grid(row=7, column=1, sticky="w")
         ttk.Label(b, text="Vor dem Schreiben wird das aktuelle EEPROM gelesen und gesichert, danach zurueckgelesen "
-                          "und verglichen.", wraplength=560, justify="left").grid(row=6, column=0, columnspan=3,
+                          "und verglichen.", wraplength=560, justify="left").grid(row=8, column=0, columnspan=3,
                                                                                sticky="w", pady=(8, 0))
         self.msg = ttk.Label(b, text="", foreground="red")
-        self.msg.grid(row=7, column=0, columnspan=3, sticky="w")
+        self.msg.grid(row=9, column=0, columnspan=3, sticky="w")
         b.columnconfigure(0, weight=1)
         self.buttons("Weiter ...")
 
@@ -585,6 +599,14 @@ class EepromBootDialog(Dialog):
                 self.msg.config(text="EEPROM-Datei mit 512 Byte waehlen")
                 return
             self.result = (["--datei", d], f"Das EEPROM wird mit {os.path.basename(d)} ueberschrieben.")
+        elif self.art.get() == "fgn":
+            from a2ecu import eeprom
+            v = self.fgn.get().strip().upper()
+            if not eeprom.fgn_plausibel(v):
+                self.msg.config(text="Fahrgestellnummer: 17 Zeichen A-Z/0-9 ohne I, O, Q")
+                return
+            self.result = (["--fgn", v], f"Fahrgestellnummer im EEPROM auf {v} setzen (nur FGN, "
+                                         "Wegfahrsperren-Daten unberuehrt).")
         else:
             args, txt = [], []
             for opt, v, name in (("--flags", self.flags, "Flags"), ("--logins", self.logins, "Logins"),
@@ -1543,7 +1565,8 @@ class App(tk.Tk):
         if b is None:
             return
         text = (f"Bootmode: der KOMPLETTE Flash von {self.g.name} inkl. Bootbereich wird geloescht und mit {was} "
-                f"beschrieben, danach zurueckgelesen.\nBootbereich: {'GEAENDERT' if b else 'wie Original'}")
+                f"beschrieben, danach zurueckgelesen.\nBootbereich: {'GEAENDERT' if b else 'wie Original'}\n"
+                "Ident-Bereich (Seriennummer/Ident): bleibt der dieses Steuergeraets (aus dem Original)")
         if ConfirmWordDialog(self, "Bootmode schreiben", text, "SCHREIBEN").run():
             self.run(args + gates + b + ["--port", self.port.get()], stdin_text="SCHREIBEN\n")
 
