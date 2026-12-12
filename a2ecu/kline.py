@@ -36,12 +36,20 @@ _dtc_name_med7diag = diag.dtc_name
 
 
 def dtc_name(code):
-    """MED7 liefert SAE-Codes (P0300 -> 0x0300, VAG = 16384 + Ziffern). Die 4MV liefert direkt die
+    """MED7 liefert SAE-Codes (P0300 -> 0x0300). Die 4MV liefert direkt die
     fuenfstellige VAG-Nummer binaer (0x467B = 18043 = P1635); als SAE gelesen ergaebe das 'C067B'."""
-    if 16384 <= code <= 18431 and code >> 14 == 1:
+    if 16384 <= code <= 20479 and code >> 14 == 1:
         rest = code - 16384
-        p = f"P0{rest:03d}" if rest < 1024 else f"P1{rest - 1024:03d}"
-        return f"VAG {code} ({p})"
+        if rest % 1024 < 1000:
+            return f"VAG {code} (P{rest // 1024}{rest % 1024:03d})"
+    if code >> 14 == 0:
+        # SAE P-Code: VAG-Nummer = 16384 + 1024 x zweite Ziffer + letzte drei Ziffern (dezimal gelesen),
+        # z.B. P0300 = 16684, P1570 = 17978. med7diag rechnet 16384 + vierstellig (P1635 -> 18019, falsch).
+        ziffern = f"{code & 0xFFF:03X}"
+        sae = f"P{(code >> 12) & 3}{ziffern}"
+        if ziffern.isdigit():
+            return f"{sae} / VAG {16384 + 1024 * ((code >> 12) & 3) + int(ziffern)}"
+        return sae
     return _dtc_name_med7diag(code)
 
 

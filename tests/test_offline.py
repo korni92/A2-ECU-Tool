@@ -970,6 +970,9 @@ class TestKwp2000Langsam(unittest.TestCase):
         self.assertEqual((e.exception.sid, e.exception.nrc), (0x18, 0x12))
         self.assertEqual(d.dtc_name(0x467B), "VAG 18043 (P1635)")         # 4MV
         self.assertEqual(d.dtc_name(0x0300), "P0300 / VAG 16684")          # MED7 unveraendert
+        self.assertEqual(d.dtc_name(0x1635), "P1635 / VAG 18043")          # MED7 = 4MV-Nummer
+        self.assertEqual(d.dtc_name(0x1570), "P1570 / VAG 17978")
+        self.assertEqual(d.dtc_name(0x2205), "P2205 / VAG 18637")
 
 
 class TestKwp2000Adresskopf(unittest.TestCase):
