@@ -66,7 +66,7 @@ Below: the selected ECU, whether a **way back** exists (an original flash), and 
 | **Diagnostics** | Identification (part number, software version, flash status), read/clear fault memory, read EEPROM via OBD (MED7), find the K-Line baud rate. Normal session: no login, no counters touched. |
 | **Read / Back up** | Read the flash via OBD or boot mode, read the EEPROM in boot mode, import files (BIN, SGO, EEPROM). Imported files become read-only *originals*; export (BIN/SGO) or remove them with confirmation. A complete backup = flash **and** EEPROM. |
 | **Versions & Flashing (OBD)** | Create versions (patches, ranges from other files, complete file), fix checksums into a new version, build the SGO, dry run, flash via OBD, restore the original. |
-| **Expert** | Complete BIN via OBD (changes only / everything, checksum abort / fix / none, ident via chip erase), write flash and EEPROM in boot mode. |
+| **Expert** | Complete BIN via OBD (changes only / everything, checksum abort / fix / none), software version change via chip erase (the ECU keeps its ident), write flash and EEPROM in boot mode. |
 
 Every action shows a step list with ✓/▶/✗, an overall progress bar and the full log. Every write must be
 confirmed by typing a word (`FLASHEN`, `EEPROM`, `EXPERTE`, …) – the words are the same in both languages.

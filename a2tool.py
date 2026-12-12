@@ -587,7 +587,8 @@ def _obd_bin(g, a, p):
     --schreiben aenderungen (Standard): je Sektor erst vergleichen (31 C5), nur Abweichende schreiben;
     --schreiben alles: alles loeschen und schreiben (Force full write).
     --chiperase (Experte+): Chip-Erase 00E001-00E002 loescht den GANZEN Flash inkl. Bootloader und
-    Ident-Sicherung; danach wird die BIN komplett geschrieben - der Ident der BIN wird uebernommen.
+    Ident-Sicherung; danach wird die BIN komplett geschrieben. Ident: --ident geraet (Standard) / original
+    behalten ihn, --ident bin nimmt den der BIN; die Ident-Sicherung im Bootbereich wird angeglichen.
     Bricht das ab, hilft nur noch der Bootmode.
     Pruefsummen: --pruefsumme abbrechen (Standard) | korrigieren | ohne."""
     from a2ecu import kline
@@ -1500,7 +1501,7 @@ def build_parser():
     p.add_argument("--schreiben", choices=["aenderungen", "alles"], default="aenderungen",
                    help="--bin: nur geaenderte Sektoren (Standard) oder alles (Force full write)")
     p.add_argument("--chiperase", action="store_true",
-                   help="--bin, Experte: Chip-Erase und alles inkl. Bootloader schreiben (Ident der BIN); "
+                   help="--bin, Experte: Chip-Erase und alles inkl. Bootloader schreiben (Softwarewechsel; Ident siehe --ident); "
                         "Abbruch = Bootmode noetig")
     p.add_argument("--pruefsumme", choices=["abbrechen", "korrigieren", "ohne"], default="abbrechen",
                    help="--bin: bei falscher Pruefsumme abbrechen (Standard), korrigieren oder ohne Korrektur flashen")
