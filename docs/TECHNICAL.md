@@ -116,6 +116,8 @@ Normal diagnostic session: no login, no counter in the EEPROM changes.
 | Read fault memory | `18 00 00 00` (NefMoto form) | `18 02 FF 00` (ISO form; `18 00 00 00` → `7F 10 12`) |
 | Clear fault memory | `14 00 00` | `14 FF 00` (ISO form) |
 | Fault code format | SAE: P0300 → `0x0300`, shown as `P0300 / VAG 16684` | VAG number in binary: 18043 → `0x467B`, shown as `VAG 18043 (P1635)` |
+
+VAG number = 16384 + 1024 × second digit + last three digits (P0300 = 16684, P1570 = 17978, P1635 = 18043).
 | EEPROM via OBD | development session, `23` from the mirror at 0x600000 | – (clip/programmer) |
 
 The tool sends the MED7 forms to the MED7 and the ISO forms to ECUs with the addressed header; if a form is

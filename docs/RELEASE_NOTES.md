@@ -14,6 +14,8 @@
 - **MED7 EEPROM: enter VIN** (e.g. donor EEPROM) – boot mode *Write EEPROM → Enter VIN* (`--fgn`) or offline on a
   file (`a2tool eeprom fgn FILE VIN`). Only the VIN pages 11–14 and their checksums change; immobilizer data
   and immobilizer ID stay untouched. VIN and immobilizer ID are now shown whenever an EEPROM is read.
+- **Fault codes: VAG numbers for P1/P2/P3 codes fixed** (MED7). Before, P1635 was shown as VAG 18019 instead of
+  18043 (the 4MV already showed 18043). P0 codes were correct.
 - Console: status messages no longer stick to the end of the progress line.
 
 ### 0.1.2
