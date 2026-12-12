@@ -848,6 +848,43 @@ class TestIdentBehaltenBootmode(unittest.TestCase):
                 self.assertEqual(a2tool._ident_behalten(g, n, "original")["id"], n["id"])   # schon gleich
 
 
+class TestEepromFgn(unittest.TestCase):
+    """Fahrgestellnummer im MED7-EEPROM: nur Seiten 11-14, Pruefsummen nachgezogen, Immo unberuehrt."""
+
+    def bild(self):
+        import med7diag as d
+        img = bytearray(512)
+        txt = {11: b"\x05\x07\x00\x00\x10WAUZZ\x01\x00\x00\x00", 12: b"\x05\x07\x00\x00\x10WAUZZ\x01\x00\x00\x00",
+               13: b"Z8ZX3N000418A\x01", 14: b"Z8ZX3N000418A\x01", 15: b"UZ7Z0B2057759\x01",
+               16: b"UZ7Z0B2057759\x01", 3: bytes(range(1, 15)), 4: bytes(range(1, 15))}
+        for pg in range(32):
+            o = pg * 16
+            img[o:o + 14] = txt.get(pg, bytes(14))
+            c = d.page_checksum(img[o:o + 16], pg, d.PAGE_DESCRIPTORS[pg])
+            img[o + 14], img[o + 15] = c & 0xFF, c >> 8
+        return bytes(img)
+
+    def test_lesen_und_setzen(self):
+        from a2ecu import eeprom
+        img = self.bild()
+        self.assertEqual(eeprom.fgn_lesen(img), ("WAUZZZ8ZX3N000418", "AUZ7Z0B2057759", True))
+        neu, diff = eeprom.setze_fgn(img, "wvwzzz6xzwz123456")
+        self.assertEqual(eeprom.fgn_lesen(neu), ("WVWZZZ6XZWZ123456", "AUZ7Z0B2057759", True))
+        self.assertEqual({i // 16 for i, _, _ in diff}, {11, 12, 13, 14})
+        self.assertEqual(eeprom.pruefe(neu)[1], [] if not eeprom.pruefe(img)[1] else eeprom.pruefe(img)[1])
+        self.assertEqual(neu[3 * 16:5 * 16], img[3 * 16:5 * 16])           # Immo-Seiten unveraendert
+        self.assertEqual(neu[15 * 16:17 * 16], img[15 * 16:17 * 16])       # Wegfahrsperren-Kennung unveraendert
+
+    def test_ungueltig(self):
+        from a2ecu import eeprom
+        img = self.bild()
+        for v in ("WAUZZZ8ZX3N00041", "WAUZZZ8ZX3N00041O", "WAUZZZ8ZX3N0004I8"):
+            with self.assertRaises(ValueError):
+                eeprom.setze_fgn(img, v)
+        with self.assertRaises(ValueError):                              # anderes Layout: nichts aendern
+            eeprom.setze_fgn(bytes(512), "WAUZZZ8ZX3N000418")
+
+
 def types_ns(**kw):
     import types
     return types.SimpleNamespace(**kw)

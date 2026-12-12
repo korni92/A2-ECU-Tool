@@ -121,6 +121,7 @@ The same file (or `python a2tool.py` from source) is the command line tool. Comm
 | `stand liste\|zeige\|diff NAME ...` | list / show / compare originals and versions |
 | `sgo info\|entpacken FILE` | show / unpack any 4MV or Bosch SGO |
 | `pruefsumme pruefen\|korrigieren FILE` | check / fix checksums of any file |
+| `eeprom zeige\|fgn FILE [VIN]` | MED7 EEPROM file: show status/VIN, write a copy with a new VIN (offline) |
 | `umgebung` | show what is installed and missing |
 
 `--help` after any command lists all options. Port: `--port COM3` / `--port /dev/ttyUSB0` or `A2ECU_PORT`.

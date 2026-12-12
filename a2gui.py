@@ -570,18 +570,25 @@ class EepromBootDialog(Dialog):
                                     ("0x1EA abgeschlossene Programmierungen (leer = unveraendert)", self.prog)), 1):
             ttk.Label(b, text=t).grid(row=i, column=0, sticky="w", padx=(20, 6))
             ttk.Entry(b, textvariable=v, width=8).grid(row=i, column=1, sticky="w")
+        ttk.Radiobutton(b, text="Fahrgestellnummer eintragen (z.B. Spender-EEPROM; nur die FGN, Seiten 11-14 und "
+                                "deren Pruefsummen - Wegfahrsperren-Daten bleiben unberuehrt)",
+                        value="fgn", variable=self.art).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+        self.fgn = tk.StringVar()
+        e = ttk.Entry(b, textvariable=self.fgn, width=22)
+        e.grid(row=5, column=0, sticky="w", padx=(20, 6))
+        e.bind("<FocusIn>", lambda *_: self.art.set("fgn"))
         ttk.Radiobutton(b, text="komplette EEPROM-Datei (512 Byte) schreiben, z.B. eine Sicherung",
-                        value="datei", variable=self.art).grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 0))
+                        value="datei", variable=self.art).grid(row=6, column=0, columnspan=3, sticky="w", pady=(8, 0))
         self.datei = tk.StringVar()
-        ttk.Entry(b, textvariable=self.datei, width=50).grid(row=5, column=0, sticky="we", padx=(20, 6))
+        ttk.Entry(b, textvariable=self.datei, width=50).grid(row=7, column=0, sticky="we", padx=(20, 6))
         ttk.Button(b, text="...", width=3, command=lambda: (self.datei.set(ask_open(
             parent=self, title="EEPROM-Datei", filetypes=[("EEPROM", "*.bin *.BIN"), ("alle", "*")]) or self.datei.get()),
-            self.art.set("datei"))).grid(row=5, column=1, sticky="w")
+            self.art.set("datei"))).grid(row=7, column=1, sticky="w")
         ttk.Label(b, text="Vor dem Schreiben wird das aktuelle EEPROM gelesen und gesichert, danach zurueckgelesen "
-                          "und verglichen.", wraplength=560, justify="left").grid(row=6, column=0, columnspan=3,
+                          "und verglichen.", wraplength=560, justify="left").grid(row=8, column=0, columnspan=3,
                                                                                sticky="w", pady=(8, 0))
         self.msg = ttk.Label(b, text="", foreground="red")
-        self.msg.grid(row=7, column=0, columnspan=3, sticky="w")
+        self.msg.grid(row=9, column=0, columnspan=3, sticky="w")
         b.columnconfigure(0, weight=1)
         self.buttons("Weiter ...")
 
@@ -592,6 +599,14 @@ class EepromBootDialog(Dialog):
                 self.msg.config(text="EEPROM-Datei mit 512 Byte waehlen")
                 return
             self.result = (["--datei", d], f"Das EEPROM wird mit {os.path.basename(d)} ueberschrieben.")
+        elif self.art.get() == "fgn":
+            from a2ecu import eeprom
+            v = self.fgn.get().strip().upper()
+            if not eeprom.fgn_plausibel(v):
+                self.msg.config(text="Fahrgestellnummer: 17 Zeichen A-Z/0-9 ohne I, O, Q")
+                return
+            self.result = (["--fgn", v], f"Fahrgestellnummer im EEPROM auf {v} setzen (nur FGN, "
+                                         "Wegfahrsperren-Daten unberuehrt).")
         else:
             args, txt = [], []
             for opt, v, name in (("--flags", self.flags, "Flags"), ("--logins", self.logins, "Logins"),

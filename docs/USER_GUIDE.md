@@ -150,8 +150,15 @@ Tab **Expert** → *Write in boot mode* (MED7, ECU opened, boot mode entered as 
 - **Write EEPROM ...**:
   - *Change flash status*: set flags, logins and/or programmings (empty = unchanged). The EEPROM is read first and
     stored as backup; only these bytes and their page checksums change (both copies, page 30 and 31).
+  - *Enter VIN*: e.g. after fitting a **donor EEPROM**. Only the VIN changes (pages 11–14, both copies, page
+    checksums); the immobilizer data and the immobilizer ID stay untouched. Command line:
+    `a2tool boot eeprom-schreiben NAME --fgn WAUZZZ8Z…`.
   - *Complete EEPROM file*: e.g. restore a backup.
   - Type `EEPROM`. Afterwards it is read back and compared byte by byte.
+
+**EEPROM file without the ECU** (e.g. donor EEPROM on a programmer/clip): `a2tool eeprom zeige FILE` shows flash
+status, VIN and immobilizer ID; `a2tool eeprom fgn FILE VIN` writes a new file with the VIN changed (the source
+file is never overwritten). MED7 (95040, 512 bytes) only.
 
 ## 8. Flash status explained (MED7)
 

@@ -11,6 +11,9 @@
   ECU before erasing, or `--ident original`; `--ident bin` takes the file's ident). Boot mode writing takes the
   ident from the first flash original by default (`--ident datei` to write the file as it is). The ident backup
   in the boot area (0x80FC00) is updated with it. Ident and backup are in no checksum.
+- **MED7 EEPROM: enter VIN** (e.g. donor EEPROM) – boot mode *Write EEPROM → Enter VIN* (`--fgn`) or offline on a
+  file (`a2tool eeprom fgn FILE VIN`). Only the VIN pages 11–14 and their checksums change; immobilizer data
+  and immobilizer ID stay untouched. VIN and immobilizer ID are now shown whenever an EEPROM is read.
 - Console: status messages no longer stick to the end of the progress line.
 
 ### 0.1.2

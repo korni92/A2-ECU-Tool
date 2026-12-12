@@ -238,6 +238,22 @@ Page 30 (0x1E0–0x1EF) with an identical copy on page 31 (0x1F0), each with a p
 *Identification* reads them with `1A 9C` (4th byte: reasons that block the programming session). Boot mode
 can set them (*Write EEPROM → change flash status*): both copies and their page checksums are updated.
 
+### VIN and immobilizer ID
+
+Read from two MED7.5.11 EEPROMs (test ECU and another unit); every record is stored twice (copy with bit 0x40):
+
+| Pages | Bytes | Content |
+|---|---|---|
+| 11/12 (record 08) | 5–9 | VIN characters 1–5 (`WAUZZ`) |
+| 13/14 (record 09) | 0–11 | VIN characters 6–17 |
+| 13/14 (record 09) | 12 | immobilizer ID character 1 |
+| 15/16 (record 0A) | 0–12 | immobilizer ID characters 2–14 |
+| 3/4 (records 02/03) | | immobilizer data (secret) |
+
+*Enter VIN* (boot mode, or offline on a file) changes only the VIN bytes on pages 11–14 and their page
+checksums. The immobilizer ID and data stay as they are; the VIN is not part of the immobilizer check. Before
+writing, the tool checks that a plausible VIN is at that place, otherwise it changes nothing.
+
 ## 8. MED7: boot mode
 
 C167 bootstrap loader: pin 24 of the flash chip to ground via 1 kΩ while switching power on, held until the

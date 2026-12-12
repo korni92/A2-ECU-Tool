@@ -978,6 +978,8 @@ def cmd_diag(a):
                                       + (f" (Seiten {', '.join(map(str, bad))})" if bad else ""))
             if len(image) > 0x1EA:
                 say("  " + flash_status_text(image[0x1E8:0x1EB])[0] + " (aus dem EEPROM-Abbild)")
+            if _fgn_text(image):
+                say("  " + _fgn_text(image))
             if image in (b"\xff" * len(image), bytes(len(image))):
                 fail("Abbild leer (nur FF/00) - nicht importiert")
                 st.fertig(False, "EEPROM leer")
@@ -1018,6 +1020,53 @@ def _eeprom_text(img):
     return t
 
 
+def _fgn_text(img):
+    """Zeile mit Fahrgestellnummer und Wegfahrsperren-Kennung (MED7-Layout), '' wenn nicht erkennbar."""
+    from a2ecu import eeprom
+    if len(img) != eeprom.SIZE:
+        return ""
+    fgn, immo, gleich = eeprom.fgn_lesen(img)
+    if not eeprom.fgn_plausibel(fgn):
+        return ""
+    return (f"Fahrgestellnummer {fgn}, Wegfahrsperren-Kennung {immo}"
+            + ("" if gleich else " (Kopien abweichend!)"))
+
+
+def cmd_eeprom(a):
+    """EEPROM-Datei offline: anzeigen oder Fahrgestellnummer eintragen (z.B. Spender-EEPROM per Klammer)."""
+    from a2ecu import eeprom
+    with open(a.datei, "rb") as f:
+        img = f.read()
+    if len(img) != eeprom.SIZE:
+        raise WerkstattError(f"{a.datei}: {len(img)} Byte - erwartet {eeprom.SIZE} (MED7, 95040)")
+    okp, bad = eeprom.pruefe(img)
+    (ok if not bad else warn)(f"Seiten-Pruefsummen: {len(okp)} ok, {len(bad)} falsch"
+                              + (f" (Seiten {', '.join(map(str, bad))})" if bad else ""))
+    say("  Flash-Status im EEPROM: " + _eeprom_text(img))
+    t = _fgn_text(img)
+    say("  " + (t or "Fahrgestellnummer: an der erwarteten Stelle nicht erkennbar"))
+    if a.aktion == "zeige":
+        return
+    if not a.fgn:
+        raise WerkstattError("a2tool eeprom fgn DATEI FAHRGESTELLNUMMER")
+    try:
+        neu, diff = eeprom.setze_fgn(img, a.fgn)
+    except ValueError as e:
+        raise WerkstattError(str(e))
+    aus = a.aus or os.path.splitext(a.datei)[0] + f"_fgn_{a.fgn.strip().upper()}.bin"
+    if os.path.abspath(aus) == os.path.abspath(a.datei):
+        raise WerkstattError("Ausgabedatei = Eingabedatei - die Quelle wird nie ueberschrieben")
+    if os.path.exists(aus) and not confirm(f"{aus} existiert - ueberschreiben?", a.ja):
+        say("  Abgebrochen.")
+        return 1
+    with open(aus, "wb") as f:
+        f.write(neu)
+    ok(f"Neu: {_fgn_text(neu)} -> {aus}")
+    say(f"  {len(diff)} Byte geaendert, nur Seiten {', '.join(str(x) for x in sorted({i // 16 for i, _, _ in diff}))} "
+        "(Fahrgestellnummer und deren Seiten-Pruefsummen); Wegfahrsperren-Daten unberuehrt")
+    say(f"  Schreiben: Klammer/Programmer, oder a2tool boot eeprom-schreiben GERAET --datei {aus}")
+
+
 def _boot_eeprom(g, a, boot, tool, port):
     """EEPROM 95040 im Bootmode lesen bzw. schreiben (vorher immer Sicherung, danach Rueckleseprobe)."""
     from a2ecu import eeprom
@@ -1042,6 +1091,8 @@ def _boot_eeprom(g, a, boot, tool, port):
         (ok if not bad else warn)(f"Seiten-Pruefsummen: {len(okp)} ok, {len(bad)} falsch"
                                   + (f" (Seiten {', '.join(map(str, bad))})" if bad else ""))
         say("  Flash-Status im EEPROM: " + _eeprom_text(data))
+        if _fgn_text(data):
+            say("  " + _fgn_text(data))
         return out, data
 
     if a.aktion == "eeprom-lesen":
@@ -1053,10 +1104,15 @@ def _boot_eeprom(g, a, boot, tool, port):
         return
     aend = {k: (None if v is None else int(v, 0)) for k, v in
             (("flags", a.flags), ("logins", a.logins), ("prog", a.programmierungen))}
-    if a.datei and any(v is not None for v in aend.values()):
-        raise WerkstattError("Entweder --datei oder --flags/--logins/--programmierungen (Aenderung am gelesenen EEPROM)")
-    if not a.datei and all(v is None for v in aend.values()):
-        raise WerkstattError("Was schreiben? --datei EEPROM.bin oder --flags/--logins/--programmierungen")
+    fgn = (getattr(a, "fgn", None) or "").strip().upper() or None
+    if fgn:
+        from a2ecu import eeprom as _e
+        if not _e.fgn_plausibel(fgn):
+            raise WerkstattError(f"Fahrgestellnummer {fgn!r}: 17 Zeichen A-Z/0-9 ohne I, O, Q")
+    if a.datei and (fgn or any(v is not None for v in aend.values())):
+        raise WerkstattError("Entweder --datei oder --flags/--logins/--programmierungen/--fgn (Aenderung am gelesenen EEPROM)")
+    if not a.datei and not fgn and all(v is None for v in aend.values()):
+        raise WerkstattError("Was schreiben? --datei EEPROM.bin, --fgn FAHRGESTELLNUMMER oder --flags/--logins/--programmierungen")
     st = Schritte("Sicherung: aktuelles EEPROM lesen (Bootmode)", "Neues EEPROM pruefen",
                   "EEPROM schreiben (Bootmode)", "Zuruecklesen und vergleichen")
     st(1)
@@ -1070,12 +1126,23 @@ def _boot_eeprom(g, a, boot, tool, port):
         diff = [(i, alt[i], neu[i]) for i in range(eeprom.SIZE) if alt[i] != neu[i]]
         quelle = os.path.basename(a.datei)
     else:
-        neu, diff = eeprom.setze_status(alt, **aend)
-        quelle = "gelesenes EEPROM, Flash-Status geaendert"
+        neu, quelle = alt, "gelesenes EEPROM"
+        if any(v is not None for v in aend.values()):
+            neu, _ = eeprom.setze_status(neu, **aend)
+            quelle += ", Flash-Status geaendert"
+        if fgn:
+            try:
+                neu, _ = eeprom.setze_fgn(neu, fgn)
+            except ValueError as e:
+                raise WerkstattError(str(e))
+            quelle += f", Fahrgestellnummer {fgn}"
+        diff = [(i, alt[i], neu[i]) for i in range(eeprom.SIZE) if alt[i] != neu[i]]
     okp, bad = eeprom.pruefe(neu)
     if not a.datei:          # nur Statusaenderung: Seiten, die schon im Steuergeraet falsch sind, nicht anlasten
         bad = sorted(set(bad) - set(eeprom.pruefe(alt)[1]))
     say(f"  Neu ({quelle}): " + _eeprom_text(neu))
+    if _fgn_text(neu):
+        say("  Neu: " + _fgn_text(neu))
     say(f"  {len(diff)} Byte anders als im Steuergeraet" + (": " + ", ".join(
         f"0x{i:03X} {x:02X}->{y:02X}" for i, x, y in diff[:16]) + (" ..." if len(diff) > 16 else "") if diff else ""))
     if not diff:
@@ -1537,6 +1604,8 @@ def build_parser():
     p.add_argument("--flags", help="eeprom-schreiben: 0x1E8 (z.B. 0x00 = sauber)")
     p.add_argument("--logins", help="eeprom-schreiben: 0x1E9 Logins im Bootloader")
     p.add_argument("--programmierungen", help="eeprom-schreiben: 0x1EA abgeschlossene Programmierungen")
+    p.add_argument("--fgn", help="eeprom-schreiben: Fahrgestellnummer eintragen (17 Zeichen; Wegfahrsperren-Daten "
+                                 "bleiben unberuehrt)")
     p.add_argument("--tool", default="C167BootTool/ME7BootTool.py")
     p.add_argument("--datei", help="schreiben: komplette BIN inkl. Bootbereich; eeprom-schreiben: EEPROM-Datei (512 Byte)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
@@ -1568,6 +1637,14 @@ def build_parser():
     p.add_argument("--patch", action="append")
     p.add_argument("--pruefsumme-korrigieren", action="store_true")
     p.set_defaults(fn=cmd_sgo)
+
+    p = sub.add_parser("eeprom", help="EEPROM-Datei (MED7) anzeigen oder Fahrgestellnummer eintragen - offline")
+    p.add_argument("aktion", choices=["zeige", "fgn"])
+    p.add_argument("datei")
+    p.add_argument("fgn", nargs="?", help="fgn: neue Fahrgestellnummer (17 Zeichen)")
+    p.add_argument("--aus", help="fgn: Ausgabedatei (Standard: DATEI_fgn_<FGN>.bin, die Quelle bleibt)")
+    p.add_argument("--ja", action="store_true")
+    p.set_defaults(fn=cmd_eeprom)
 
     p = sub.add_parser("pruefsumme")
     p.add_argument("aktion", choices=["pruefen", "korrigieren"])
