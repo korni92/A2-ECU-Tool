@@ -185,7 +185,9 @@ need 0 → 1). A version change therefore needs the complete flash: boot mode, o
 
 **VW unit as replacement:** a VW 036906013D (Bosch 0261S01004, software 5129) was flashed with the A2 software
 by chip erase and works in an A2: coding accepted, no faults (December 2026). Audi units carry Bosch hardware
-number 0261S01009, VW units 0261S01004. The EEPROM has the same layout (VW units carry a `VWZ…` immobilizer
+number 0261S01009, VW units 0261S01004 – on the label. *Identification* shows the numbers stored in the
+software (hardware and software number at 0x81918C, outside the ident area), so after the flash the VW unit
+reports 0261S01009 as well. The EEPROM has the same layout (VW units carry a `VWZ…` immobilizer
 ID; the one tested had the placeholder VIN `WAUZZZ8Z0N0000000`), so *Enter VIN* works there too; the
 immobilizer still has to be adapted to the car.
 
