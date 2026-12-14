@@ -1,4 +1,6 @@
 ### unreleased
+- **MED7: VW unit as replacement proven** – a VW 036906013D (0261S01004, 5129) with the A2 software flashed by
+  chip erase works in an A2 (coding ok, no faults). Same EEPROM layout, so *Enter VIN* works there too.
 - **MED7: software version change over OBD proven in both directions** – chip erase plus complete BIN
   (4699 → 5130 and back 5130 → 4628 on the test ECU,
   ~22 min, finalized, flash status `00 01 01 00`; boot mode read-back byte-identical; EEPROM kept, immobilizer

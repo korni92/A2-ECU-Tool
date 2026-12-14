@@ -20,7 +20,7 @@ hardware. For using the tool see the [README](../README.md) and the [user guide]
 | | Bosch MED7.5.11 | Magneti Marelli IAW 4MV |
 |---|---|---|
 | Car | A2 1.6 FSI (BAD) | A2 1.4 (BBY) |
-| Part number | 036906013x | 036906034xx |
+| Part number | 036906013F (Audi, Bosch 0261S01009); 036906013D (VW, 0261S01004) works too | 036906034xx |
 | CPU | Infineon C167 | Motorola 68k (CPU32) |
 | Flash | AM29F800BB, 1 MB, CPU address 0x800000 | 29F400BB, 512 KB, address 0x000000 |
 | Boot area (never written over OBD) | 0x800000–0x80FFFF | 0x000000–0x003FFF |
@@ -181,7 +181,15 @@ ROMSYS page sum wrong, the application does not start (the bootloader stays reac
 checks this before the login: it combines the boot area that is in the ECU (last flashed version, otherwise
 the original) with the program of the version and refuses the SGO path if the checksums do not hold. Programming the boot sector without erasing does not help either (19 of the 24 bytes
 need 0 → 1). A version change therefore needs the complete flash: boot mode, or OBD with **chip erase**
-(*BIN over OBD → Expert+*). The EEPROM layout is the same in 4628 and 5130 (identical page table, same EEPROM
+(*BIN over OBD → Expert+*).
+
+**VW unit as replacement:** a VW 036906013D (Bosch 0261S01004, software 5129) was flashed with the A2 software
+by chip erase and works in an A2: coding accepted, no faults (December 2026). Audi units carry Bosch hardware
+number 0261S01009, VW units 0261S01004. The EEPROM has the same layout (VW units carry a `VWZ…` immobilizer
+ID; the one tested had the placeholder VIN `WAUZZZ8Z0N0000000`), so *Enter VIN* works there too; the
+immobilizer still has to be adapted to the car.
+
+The EEPROM layout is the same in 4628 and 5130 (identical page table, same EEPROM
 driver). After the change on the test ECU the EEPROM was kept as it was: all page checksums valid, immobilizer,
 VIN and coding unchanged, nothing reset to defaults; only operating data and the event log moved on. The same
 after the way back to 4628. EEPROM page 28/29 holds the ident of the software that ran last (`4699`, later
@@ -282,6 +290,7 @@ Boot mode is the way back when the bootloader itself is damaged. The 4MV has no 
 | Flash SGO over OBD | proven (safe and fast mode) | implemented, untested |
 | Complete BIN over OBD (changes only / all) | proven | – |
 | Complete BIN over OBD with chip erase (incl. boot area, version change 4699 → 5130 → 4628) | **proven** (12.12.2026) | – |
+| VW 036906013D (0261S01004) with A2 software in an A2 | **proven** (coding ok, no faults) | – |
 | SGO with the built-in template | blocks identical to the original-template SGO; flashing still to be confirmed | – |
 | Boot mode flash + EEPROM read/write | proven | – |
 | Finalizing / forced finalizing after read | proven | – |
