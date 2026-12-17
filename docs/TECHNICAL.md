@@ -250,14 +250,14 @@ retry/timing values, SA2 login script, then the flash blocks with their check su
   SGOs) and builds SGOs purely from your own files. The blocks and CRCs are identical to an SGO built from an
   original template; only the `[SOURCE]` text and two ident bytes differ – and the bootloader skips the text
   without reading it. An imported original SGO is still used as template when present.
-- Block layout for self-built MED7 SGOs: 0x810000–0x81FFFF and 0x820000–0x8FFFFF (from the erase rules).
-- `sgo info|entpacken|bauen` works for any 4MV (format 0x01) or Bosch (0x11) SGO.
+- Block layout for self-built MED7 SGOs: 0x810000–0x81FFFF and 0x820000–0x8FFFFF (from the erase rules); for self-built 4MV SGOs: 0x004000–0x07FFFF (format 0x01, verified byte-for-byte against factory `036906034CA_5949.sgo`).
+- `sgo info|entpacken|bauen` (and GUI tab **SGO & Pruefsummen**) works for any 4MV (format 0x01) or Bosch (0x11) SGO; without a template SGO it falls back to the built-in 4MV/MED7 template with a notice.
 
 ## 6. Checksums
 
 | | MED7.5.11 | 4MV |
 |---|---|---|
-| Inside the image | multipoint (`me7checksum.py`) and ROMSYS header/page sums (header at 0x808000) | ROM word sum (0x7FFE8/0x7FFEA) |
+| Inside the image | 64+2 multipoint (`0x1FBDE`), 2 function monitoring / MoF (`0x142A6`), Main ROM (`0xFFFE0`), 2 boot header (`0x001E0`, boot-only), plus ROMSYS header/page sums (`0x808000`) | App ROM word sum (`0x7FFE8/0x7FFEA`), full 512 KB word sum incl. bootloader (`0x7FFBE/0x7FFC0`), and safety/MoF code byte sum (`0x7FFEC/0x7FFEE`, range read dynamically from code) |
 | SGO block | low 16 bits of CRC32 | 16-bit byte sum |
 
 Checked on import, after reading, for every new version and right before every write. Fixed only on request,

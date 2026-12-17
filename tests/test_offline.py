@@ -1238,3 +1238,80 @@ class Test4MVErweiterung(unittest.TestCase):
             self.assertIn("6B 8F", how)
         finally:
             kline.LETZTE_KEYS.pop("kb", None)
+
+    def test_mv4_alle_drei_pruefsummen(self):
+        """4MV: App-ROM (0x7FFE8), Gesamt-ROM (0x7FFBE) und Ueberwachung (0x7FFEC) pruefen + korrigieren."""
+        import struct
+        rng = random.Random(77)
+        img = bytearray(rng.getrandbits(8) for _ in range(0x80000))
+        # Magic AA 55 CC 33 bei 0x7FFB0 -> aktiviert Gesamt-ROM-Pruefsumme 0x7FFBE/0x7FFC0
+        img[0x7FFB0:0x7FFB4] = b"\xaa\x55\xcc\x33"
+        # 68k-Muster der 4MV-Funktionsueberwachung (0x18584..0x1C500 -> 0x7FFEC)
+        img[0x5078C:0x5078C + 26] = (
+            b"\x22\x7c\x00\x01\x85\x84\x26\x3c\x00\x01\xc5\x00\x04\x83\x00\x01\x85\x84"
+            b"\x42\x82\xb8\x79\x00\x07\xff\xec"
+        )
+        # Korrigieren muss alle 3 Summen in einem Durchlauf glattziehen
+        fixed, txt = checksums.fix("4mv", bytes(img))
+        self.assertIn("Gesamt", txt)
+        self.assertIn("Ueberwachung", txt)
+        r = checksums.check("4mv", fixed)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(r["bloecke"]), 3)
+        # Aenderung im MoF-Bereich muss alle 3 Pruefsummen als falsch erkennen
+        mod = bytearray(fixed)
+        mod[0x19000] ^= 0x55
+        r2 = checksums.check("4mv", bytes(mod))
+        self.assertFalse(r2["ok"])
+        self.assertEqual(len(r2["fehler"]), 3)
+        fixed2, _ = checksums.fix("4mv", bytes(mod))
+        self.assertTrue(checksums.check("4mv", fixed2)["ok"])
+        # Reines SGO-BIN (Bootbereich 0x0000..0x3FFF = FF): nutzt Boot4MV r06 (0xF923)
+        sgo_bin = bytearray(b"\xff" * 0x4000) + bytearray(fixed2[0x4000:])
+        sgo_fixed, _ = checksums.fix("4mv", bytes(sgo_bin))
+        self.assertTrue(checksums.check("4mv", sgo_fixed)["ok"])
+        # SGO-Bau ohne Vorlage (eingebaut) + Entpacken
+        built, ist_eingebaut = sgo.build_for_profile(profiles.get("4mv"), sgo_fixed, template=None)
+        self.assertTrue(ist_eingebaut)
+        self.assertEqual(len(built.blocks), 1)
+        self.assertEqual(bytes(built.image(0, 0x80000))[0x4000:], sgo_fixed[0x4000:])
+
+    def test_med7511_vollstaendige_pruefsummen(self):
+        """MED7.5.11: MoF (0x142A6), Main-ROM (0xFFFE0), Boot-Header (0x001E0) und 64+2 Multipoint."""
+        import struct
+        rng = random.Random(99)
+        img = bytearray(rng.getrandbits(8) for _ in range(0x100000))
+        # Boot-Header-Tabelle 0x001E0..0x001FF
+        struct.pack_into("<IIII", img, 0x001E0, 0x00000000, 0x00003FFF, 0, 0)
+        struct.pack_into("<IIII", img, 0x001F0, 0x00004000, 0x00007FFF, 0, 0)
+        # MoF-Zusatztabelle 0x142A6..0x142C5
+        struct.pack_into("<IIII", img, 0x142A6, 0x00830000, 0x00833C5F, 0, 0)
+        struct.pack_into("<IIII", img, 0x142B6, 0x00814000, 0x008142C5, 0, 0)
+        # Boot-Spiegel 0x1FBDE..0x1FBFD
+        struct.pack_into("<IIII", img, 0x1FBDE, 0x00000000, 0x00003FFF, 0, 0)
+        struct.pack_into("<IIII", img, 0x1FBEE, 0x00004000, 0x00007FFF, 0, 0)
+        # 64 Multipoint-Eintraege ab 0x1FBFE
+        for i in range(64):
+            s = 0x800000 + i * 0x4000
+            e = s + 0x3FFF
+            if i == 3:
+                e = 0x80FBFF
+            struct.pack_into("<IIII", img, 0x1FBFE + i * 16, s, e, 0, 0)
+        # Main ROM @ 0xFFFE0 nicht FF
+        struct.pack_into("<II", img, 0xFFFE0, 0, 0)
+        # Mit boot=True alle 71 Bloecke korrigieren
+        fixed, txt = checksums.fix("med7", bytes(img), boot=True)
+        self.assertIn("MED7.5.11", txt)
+        r = checksums.check("med7", fixed)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(len(r["bloecke"]), 71)
+        # Aenderung in MoF-0-Bereich (0x31000) + MoF-1-Bereich (0x14100)
+        mod = bytearray(fixed)
+        mod[0x31000] ^= 0x33
+        mod[0x14100] ^= 0x11
+        r_bad = checksums.check("med7", bytes(mod))
+        self.assertFalse(r_bad["ok"])
+        self.assertGreaterEqual(len(r_bad["fehler"]), 5)     # MoF0, MoF1, MainROM, MP05, MP12
+        fixed2, _ = checksums.fix("med7", bytes(mod), boot=False)
+        self.assertEqual(fixed2[:0x10000], fixed[:0x10000])  # Bootbereich bleibt unberuehrt!
+        self.assertTrue(checksums.check("med7", fixed2)["ok"])

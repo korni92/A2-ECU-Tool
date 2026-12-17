@@ -20,7 +20,7 @@ from tkinter import filedialog, messagebox, ttk
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 
-from a2ecu import __version__, pfade, profiles, sprache, umgebung  # noqa: E402
+from a2ecu import __version__, checksums, pfade, profiles, sa2, sgo as sgomod, sprache, umgebung, werkstatt  # noqa: E402
 from a2ecu.sprache import T  # noqa: E402
 from a2ecu.werkstatt import Geraet, WerkstattError  # noqa: E402
 
@@ -899,6 +899,88 @@ class App(tk.Tk):
         ttk.Label(bw, text=BOOT_HINWEIS, style="Hint.TLabel", wraplength=1000,
                   justify="left").grid(row=3, column=0, columnspan=2, sticky="w", pady=(6, 0))
 
+        # ---- Reiter 5: SGO & Pruefsummen (4MV & MED7.5.11, ohne Steuergeraet nutzbar)
+        t = tab("SGO & Pruefsummen")
+        ttk.Label(t, text="Einzelwerkzeuge fuer 4MV und MED7.5.11 (funktionieren auch ohne angeschlossenes Steuergeraet).",
+                  style="Hint.TLabel").pack(anchor="w", pady=(0, 6))
+
+        # 5a: SGO -> BIN entpacken
+        f_ent = ttk.LabelFrame(t, text="SGO -> BIN (entpacken)", padding=8)
+        f_ent.pack(fill="x", pady=(0, 6))
+        self.wkz_sgo_in = tk.StringVar()
+        self.wkz_basis_in = tk.StringVar()
+        ttk.Label(f_ent, text="SGO-Datei:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(f_ent, textvariable=self.wkz_sgo_in, width=68).grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Button(f_ent, text="Waehlen ...", command=lambda: self.wkz_sgo_in.set(
+            ask_open(parent=self, title="SGO-Datei waehlen",
+                     filetypes=[("SGO", "*.sgo *.SGO"), ("alle", "*")]) or self.wkz_sgo_in.get()
+        )).grid(row=0, column=2, padx=(0, 4))
+        ttk.Button(f_ent, text="SGO-Info", command=self.wkz_sgo_info).grid(row=0, column=3, padx=(0, 4))
+        ttk.Button(f_ent, text="Als BIN entpacken ...", command=self.wkz_sgo_entpacken).grid(row=0, column=4)
+        ttk.Label(f_ent, text="Basis-BIN (optional):").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Entry(f_ent, textvariable=self.wkz_basis_in, width=68).grid(row=1, column=1, sticky="ew", padx=6, pady=(4, 0))
+        ttk.Button(f_ent, text="Waehlen ...", command=lambda: self.wkz_basis_in.set(
+            ask_open(parent=self, title="Basis-BIN fuer Bootbereich (optional)",
+                     filetypes=[("Flash-BIN", "*.bin *.BIN *.ori"), ("alle", "*")]) or self.wkz_basis_in.get()
+        )).grid(row=1, column=2, padx=(0, 4), pady=(4, 0))
+        ttk.Button(f_ent, text="Leeren", command=lambda: self.wkz_basis_in.set("")).grid(row=1, column=3, pady=(4, 0))
+        ttk.Label(f_ent, text="optional: uebernimmt Bootbereich (0x0000-0x3FFF / 0x0000-0xFFFF) statt FF",
+                  style="Hint.TLabel").grid(row=2, column=1, columnspan=4, sticky="w", padx=6, pady=(2, 0))
+        f_ent.columnconfigure(1, weight=1)
+
+        # 5b: BIN -> SGO bauen
+        f_bau = ttk.LabelFrame(t, text="BIN -> SGO (bauen)", padding=8)
+        f_bau.pack(fill="x", pady=(0, 6))
+        self.wkz_bin_in = tk.StringVar()
+        self.wkz_tmpl_in = tk.StringVar()
+        self.wkz_bau_prof = tk.StringVar(value="auto")
+        self.wkz_bau_fix = tk.BooleanVar(value=False)
+        ttk.Label(f_bau, text="Flash-BIN:").grid(row=0, column=0, sticky="w")
+        ttk.Entry(f_bau, textvariable=self.wkz_bin_in, width=68).grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Button(f_bau, text="Waehlen ...", command=lambda: self.wkz_bin_in.set(
+            ask_open(parent=self, title="Flash-BIN waehlen (512 KB 4MV / 1 MB MED7)",
+                     filetypes=[("Flash-BIN", "*.bin *.BIN *.ori"), ("alle", "*")]) or self.wkz_bin_in.get()
+        )).grid(row=0, column=2, padx=(0, 4))
+        ttk.Combobox(f_bau, textvariable=self.wkz_bau_prof, values=["auto", "4mv", "med7", "me7"],
+                     state="readonly", width=7).grid(row=0, column=3, padx=(0, 4))
+        ttk.Button(f_bau, text="Als SGO bauen ...", command=self.wkz_sgo_bauen).grid(row=0, column=4)
+        ttk.Label(f_bau, text="Beispiel-SGO (optional):").grid(row=1, column=0, sticky="w", pady=(4, 0))
+        ttk.Entry(f_bau, textvariable=self.wkz_tmpl_in, width=68).grid(row=1, column=1, sticky="ew", padx=6, pady=(4, 0))
+        ttk.Button(f_bau, text="Waehlen ...", command=lambda: self.wkz_tmpl_in.set(
+            ask_open(parent=self, title="Beispiel-/Vorlage-SGO waehlen (optional)",
+                     filetypes=[("SGO", "*.sgo *.SGO"), ("alle", "*")]) or self.wkz_tmpl_in.get()
+        )).grid(row=1, column=2, padx=(0, 4), pady=(4, 0))
+        ttk.Button(f_bau, text="Leeren", command=lambda: self.wkz_tmpl_in.set("")).grid(row=1, column=3, pady=(4, 0))
+        ttk.Checkbutton(f_bau, text="Pruefsummen vor dem SGO-Bau korrigieren (sonst nur pruefen)",
+                        variable=self.wkz_bau_fix).grid(row=2, column=1, columnspan=4, sticky="w", padx=6, pady=(4, 0))
+        ttk.Label(f_bau, text="Mit Beispiel-SGO werden Kopf, SA2 und Layout direkt uebernommen. Ohne Beispiel-SGO "
+                              "wird fuer 4MV und MED7.5.11 die eingebaute Vorlage genutzt (mit Hinweis).",
+                  style="Hint.TLabel", wraplength=900, justify="left").grid(row=3, column=1, columnspan=4, sticky="w", padx=6)
+        f_bau.columnconfigure(1, weight=1)
+
+        # 5c: Pruefsummen pruefen & korrigieren
+        f_cs = ttk.LabelFrame(t, text="Pruefsummen pruefen & korrigieren (4MV & MED7.5.11)", padding=8)
+        f_cs.pack(fill="x")
+        self.wkz_cs_in = tk.StringVar()
+        self.wkz_cs_prof = tk.StringVar(value="auto")
+        self.wkz_cs_boot = tk.BooleanVar(value=False)
+        ttk.Label(f_cs, text="Datei (BIN / SGO):").grid(row=0, column=0, sticky="w")
+        ttk.Entry(f_cs, textvariable=self.wkz_cs_in, width=68).grid(row=0, column=1, sticky="ew", padx=6)
+        ttk.Button(f_cs, text="Waehlen ...", command=lambda: self.wkz_cs_in.set(
+            ask_open(parent=self, title="BIN oder SGO zur Pruefsummen-Pruefung waehlen",
+                     filetypes=[("Flash/SGO", "*.bin *.BIN *.ori *.sgo *.SGO"), ("alle", "*")]) or self.wkz_cs_in.get()
+        )).grid(row=0, column=2, padx=(0, 4))
+        ttk.Combobox(f_cs, textvariable=self.wkz_cs_prof, values=["auto", "4mv", "med7", "me7"],
+                     state="readonly", width=7).grid(row=0, column=3, padx=(0, 4))
+        ttk.Button(f_cs, text="Pruefen", command=self.wkz_cs_pruefen).grid(row=0, column=4, padx=(0, 4))
+        ttk.Button(f_cs, text="Korrigieren & speichern ...", command=self.wkz_cs_korrigieren).grid(row=0, column=5)
+        ttk.Checkbutton(f_cs, text="MED7: Bootbereich mit korrigieren (ROMSYS-Kopf & Boot-Header, nur fuer Bootmode / Chip-Erase)",
+                        variable=self.wkz_cs_boot).grid(row=1, column=1, columnspan=5, sticky="w", padx=6, pady=(4, 0))
+        ttk.Label(f_cs, text="4MV: App-ROM (0x7FFE8), Gesamt-ROM (0x7FFBE), Ueberwachung (0x7FFEC)  |  "
+                             "MED7.5.11: 66 Multipoint, 2 MoF (0x142A6), Main-ROM (0xFFFE0), Boot-Header, ROMSYS.",
+                  style="Hint.TLabel", wraplength=980, justify="left").grid(row=2, column=1, columnspan=5, sticky="w", padx=6)
+        f_cs.columnconfigure(1, weight=1)
+
         # ---- Ausgabe
         lower = ttk.Frame(pw)
         pw.add(lower, weight=2)
@@ -1605,6 +1687,220 @@ class App(tk.Tk):
                 "Ident-Bereich (Seriennummer/Ident): bleibt der dieses Steuergeraets (aus dem Original)")
         if ConfirmWordDialog(self, "Bootmode schreiben", text, "SCHREIBEN").run():
             self.run(args + gates + b + ["--port", self.port.get()], stdin_text="SCHREIBEN\n")
+
+    # ------------------------------------------------------------------ SGO & Pruefsummen (Einzelwerkzeuge)
+    def _wkz_lade_bild(self, path, prof_wahl="auto"):
+        """Laedt BIN oder SGO, erkennt Profil ('auto') und dreht 16-Bit wortgetauschte 4MV-Dumps."""
+        with open(path, "rb") as f:
+            raw = f.read()
+        ist_sgo = raw[:17] == sgomod.MAGIC
+        if ist_sgo:
+            x = sgomod.Sgo.parse(raw)
+            pk = profiles.guess_from_sgo(x) if prof_wahl == "auto" else prof_wahl
+            p = profiles.get(pk)
+            data = bytes(x.image(p.image_base, p.image_size))
+            return p, data, True
+        if prof_wahl != "auto":
+            p = profiles.get(prof_wahl)
+        else:
+            p = next((pr for pr in profiles.PROFILES.values() if len(raw) == pr.image_size), None)
+            if p is None:
+                raise ValueError(f"Profil fuer {len(raw)} Byte unklar - bitte Profil manuell waehlen")
+        if p.key == "4mv" and b"AMERLL IoBtoM4" in raw:
+            raw = bytes(b for i in range(0, len(raw), 2) for b in (raw[i + 1], raw[i]))
+            self.log("  Hinweis: 16-Bit wortgetauschtes 4MV-Leseformat erkannt und gedreht", "warn")
+        if len(raw) != p.image_size:
+            raise ValueError(f"Datei hat {len(raw)} Byte, {p.key} erwartet {p.image_size} Byte")
+        return p, raw, False
+
+    def _wkz_cs_ausgeben(self, p, cs):
+        tag = "ok" if cs["ok"] is True else "err" if cs["ok"] is False else "warn"
+        self.log(f"  Pruefsumme ({p.key}): {cs['text']}", tag)
+        bloecke = cs.get("bloecke") or []
+        if p.key == "4mv":
+            for b in bloecke:
+                st = "OK" if b["ok"] else "FALSCH"
+                self.log(f"    [{st:6s}] {b['name']} @ 0x{b['addr']:05X}: "
+                         f"{b['ist']:04X}/{b['ist_inv']:04X} (Soll {b['soll']:04X}/{b['soll_inv']:04X})",
+                         "ok" if b["ok"] else "err")
+        elif bloecke:
+            # MED7.5.11: immer die wichtigen Sonderbloecke (Boot, MoF, Main-ROM, ROMSYS) + alle falschen zeigen
+            for b in bloecke:
+                if not b["ok"] or b["gruppe"] != "multipoint":
+                    st = "OK" if b["ok"] else "FALSCH"
+                    if "ist_inv" in b:
+                        self.log(f"    [{st:6s}] {b['name']} @ 0x{b['addr']:05X}: "
+                                 f"{b['ist']:08X} (Soll {b['soll']:08X})", "ok" if b["ok"] else "err")
+                    else:
+                        self.log(f"    [{st:6s}] {b['name']} @ 0x{b['addr']:05X}: "
+                                 f"{b['ist']:08X} (Soll {b['soll']:08X})", "ok" if b["ok"] else "err")
+
+    def wkz_sgo_info(self):
+        path = self.wkz_sgo_in.get().strip()
+        if not path:
+            mb.showinfo("SGO-Info", "Bitte zuerst eine SGO-Datei waehlen.", parent=self)
+            return
+        try:
+            x = sgomod.Sgo.load(path)
+            pk = profiles.guess_from_sgo(x)
+            self.log(f"== SGO-Info: {os.path.basename(path)} ==", "cmd")
+            self.log(f"  Name: {x.name}   Version: {x.version}   Profil (geschaetzt): {pk}")
+            self.log(f"  SA2 ({len(x.sa2)} Byte): {x.sa2.hex(' ')}")
+            try:
+                self.log(f"  SA2-Test: Seed 12345678 -> Key {sa2.run(x.sa2, 0x12345678):08X}")
+            except sa2.Sa2Error as e:
+                self.log(f"  WARN   SA2: {e}", "warn")
+            for b in x.blocks:
+                pl = x.plain(b)
+                okc = sgomod.default_block_checksum(pl, b) == b.checksum
+                self.log(f"  Block 0x{b.start:06X}-0x{b.end:06X} Format 0x{b.fmt:02X} "
+                         f"Loeschen 0x{b.erase[0]:06X}-0x{b.erase[1]:06X} "
+                         f"Summe {b.checksum:04X} {'ok' if okc else 'ABWEICHEND'}",
+                         "ok" if okc else "err")
+        except Exception as e:
+            mb.showerror("SGO-Info", str(e), parent=self)
+
+    def wkz_sgo_entpacken(self):
+        path = self.wkz_sgo_in.get().strip()
+        if not path:
+            mb.showinfo("SGO entpacken", "Bitte zuerst eine SGO-Datei waehlen.", parent=self)
+            return
+        try:
+            x = sgomod.Sgo.load(path)
+            pk = profiles.guess_from_sgo(x)
+            p = profiles.get(pk)
+            img = bytearray(x.image(p.image_base, p.image_size))
+            basis_pfad = self.wkz_basis_in.get().strip()
+            if basis_pfad:
+                bp, bdata, _ = self._wkz_lade_bild(basis_pfad, p.key)
+                bs, be = bp.protected[0] - bp.image_base, bp.protected[1] - bp.image_base + 1
+                img[bs:be] = bdata[bs:be]
+            stem = os.path.splitext(os.path.basename(path))[0]
+            dst = ask_save(parent=self, title="Entpackte BIN speichern",
+                           initialfile=f"{stem}.bin", defaultextension=".bin",
+                           filetypes=[("Flash-BIN", "*.bin"), ("alle", "*")])
+            if not dst:
+                return
+            with open(dst, "wb") as f:
+                f.write(img)
+            self.log(f"== SGO -> BIN: {os.path.basename(path)} -> {os.path.basename(dst)} ==", "cmd")
+            if basis_pfad:
+                self.log(f"  Bootbereich 0x{p.protected[0]:06X}-0x{p.protected[1]:06X} aus "
+                         f"{os.path.basename(basis_pfad)} uebernommen")
+            self.log(f"  OK     {len(img)} Byte ({p.key}), SHA {werkstatt.sha256(bytes(img))[:16]} -> {dst}", "ok")
+            self._wkz_cs_ausgeben(p, checksums.check(p.key, bytes(img)))
+        except Exception as e:
+            mb.showerror("SGO entpacken", str(e), parent=self)
+
+    def wkz_sgo_bauen(self):
+        path = self.wkz_bin_in.get().strip()
+        if not path:
+            mb.showinfo("SGO bauen", "Bitte zuerst eine Flash-BIN waehlen.", parent=self)
+            return
+        try:
+            tmpl_pfad = self.wkz_tmpl_in.get().strip()
+            tmpl = sgomod.Sgo.load(tmpl_pfad) if tmpl_pfad else None
+            prof_wahl = self.wkz_bau_prof.get()
+            if prof_wahl == "auto" and tmpl is not None:
+                prof_wahl = profiles.guess_from_sgo(tmpl)
+            p, data, _ = self._wkz_lade_bild(path, prof_wahl)
+            self.log(f"== BIN -> SGO: {os.path.basename(path)} ({p.key}) ==", "cmd")
+            cs = checksums.check(p.key, data)
+            self._wkz_cs_ausgeben(p, cs)
+            if cs["ok"] is False:
+                if self.wkz_bau_fix.get():
+                    data, ftxt = checksums.fix(p.key, data)
+                    self.log(f"  OK     Pruefsummen vor SGO-Bau korrigiert: {ftxt}", "ok")
+                    self._wkz_cs_ausgeben(p, checksums.check(p.key, data))
+                else:
+                    if not mb.askyesno(
+                        "Pruefsumme falsch",
+                        f"Die Pruefsumme stimmt nicht:\n{cs['text']}\n\n"
+                        "Haken 'Pruefsummen vor dem SGO-Bau korrigieren' ist nicht gesetzt.\n"
+                        "SGO trotzdem unveraendert bauen?",
+                        parent=self,
+                    ):
+                        self.log("  Abgebrochen (Pruefsumme nicht korrigiert).", "warn")
+                        return
+            if tmpl is None:
+                if sgomod.eingebaute_vorlage(p.key) is None or not p.sgo_layout:
+                    raise ValueError(f"Fuer Profil {p.key} gibt es keine eingebaute Vorlage - bitte Beispiel-SGO waehlen")
+                self.log(f"  WARN   Keine Beispiel-SGO gewaehlt - verwende eingebaute {p.key}-Vorlage "
+                         "(aus originalen VAG-SGOs ermittelt)", "warn")
+            new_sgo, ist_eingebaut = sgomod.build_for_profile(p, data, template=tmpl)
+            stem = os.path.splitext(os.path.basename(path))[0]
+            dst = ask_save(parent=self, title="SGO speichern",
+                           initialfile=f"{stem}.sgo", defaultextension=".sgo",
+                           filetypes=[("SGO", "*.sgo"), ("alle", "*")])
+            if not dst:
+                return
+            with open(dst, "wb") as f:
+                f.write(new_sgo.raw)
+            hin = "eingebaute Vorlage" if ist_eingebaut else f"Vorlage {os.path.basename(tmpl_pfad)}"
+            self.log(f"  OK     {dst} ({len(new_sgo.raw)} Byte, {hin}, SHA {werkstatt.sha256(new_sgo.raw)[:16]})", "ok")
+            for b in new_sgo.blocks:
+                self.log(f"    Block 0x{b.start:06X}-0x{b.end:06X} Format 0x{b.fmt:02X} Summe {b.checksum:04X}")
+            if ist_eingebaut:
+                mb.showinfo(
+                    "SGO gebaut (eingebaute Vorlage)",
+                    f"SGO gespeichert: {os.path.basename(dst)}\n\n"
+                    f"Hinweis: Es war keine Beispiel-SGO gewaehlt — fuer {p.title} wurde die eingebaute "
+                    "Vorlage verwendet (SA2/Kopf aus originalen VAG-SGOs).",
+                    parent=self,
+                )
+        except Exception as e:
+            mb.showerror("SGO bauen", str(e), parent=self)
+
+    def wkz_cs_pruefen(self):
+        path = self.wkz_cs_in.get().strip()
+        if not path:
+            mb.showinfo("Pruefsumme", "Bitte zuerst eine BIN- oder SGO-Datei waehlen.", parent=self)
+            return
+        try:
+            p, data, ist_sgo = self._wkz_lade_bild(path, self.wkz_cs_prof.get())
+            self.log(f"== Pruefsumme pruefen: {os.path.basename(path)} ({p.key}{', SGO' if ist_sgo else ''}) ==", "cmd")
+            cs = checksums.check(p.key, data)
+            self._wkz_cs_ausgeben(p, cs)
+        except Exception as e:
+            mb.showerror("Pruefsumme pruefen", str(e), parent=self)
+
+    def wkz_cs_korrigieren(self):
+        path = self.wkz_cs_in.get().strip()
+        if not path:
+            mb.showinfo("Pruefsumme korrigieren", "Bitte zuerst eine BIN-Datei waehlen.", parent=self)
+            return
+        try:
+            p, data, ist_sgo = self._wkz_lade_bild(path, self.wkz_cs_prof.get())
+            if ist_sgo:
+                raise ValueError("SGO bitte zuerst zu BIN entpacken oder beim SGO-Bau korrigieren lassen")
+            self.log(f"== Pruefsumme korrigieren: {os.path.basename(path)} ({p.key}) ==", "cmd")
+            cs = checksums.check(p.key, data)
+            self._wkz_cs_ausgeben(p, cs)
+            if cs["ok"] is True:
+                mb.showinfo("Pruefsumme", "Alle Pruefsummen stimmen bereits - nichts zu korrigieren.", parent=self)
+                return
+            boot = bool(self.wkz_cs_boot.get()) and p.key == "med7"
+            new_data, ftxt = checksums.fix(p.key, data, boot=boot)
+            n_diff, lines = werkstatt.diff(data, new_data, p.image_base, 16)
+            self.log(f"  Vorschlag ({n_diff} Byte geaendert): {ftxt}")
+            for ln in lines:
+                self.log("    " + ln)
+            stem, ext = os.path.splitext(os.path.basename(path))
+            dst = ask_save(parent=self, title="Korrigierte BIN als neue Datei speichern",
+                           initialfile=f"{stem}_cs_ok{ext or '.bin'}", defaultextension=".bin",
+                           filetypes=[("Flash-BIN", "*.bin"), ("alle", "*")])
+            if not dst:
+                return
+            if os.path.abspath(dst) == os.path.abspath(path):
+                mb.showerror("Original schuetzen",
+                             "Bitte eine neue Datei waehlen - das Original wird nicht ueberschrieben.", parent=self)
+                return
+            with open(dst, "wb") as f:
+                f.write(new_data)
+            self.log(f"  OK     Gespeichert: {dst} (SHA {werkstatt.sha256(new_data)[:16]})", "ok")
+            self._wkz_cs_ausgeben(p, checksums.check(p.key, new_data))
+        except Exception as e:
+            mb.showerror("Pruefsumme korrigieren", str(e), parent=self)
 
 
 def main():
