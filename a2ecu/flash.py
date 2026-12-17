@@ -125,15 +125,108 @@ class VagFlasher:
             return resp
 
     # -------------------------------------------------------------- Schritte
+    def status_9c(self):
+        """6. Byte der Antwort auf 1A 9C (4MV: Status, Bit 2 = Sperre laeuft) oder None."""
+        try:
+            r = self.req([0x1A, 0x9C], timeout=2.0, what="status")
+        except Exception:
+            return None
+        return r[5] if len(r) > 5 and r[:2] == b"\x5a\x9c" else None
+
+    def login_erlaubt_pruefen(self, wo):
+        """4MV: Meldet das Steuergeraet Bit 1 im Status, beantwortet der Bootloader 27 01 nicht mit einem Seed,
+        sondern setzt Sperrzeit und Marke im EEPROM. Dann gar nicht erst einloggen."""
+        bit = getattr(self.p, "login_verbot_bit", 0)
+        if not bit or getattr(self.kwp, "simulated", False):
+            return
+        st = self.status_9c()
+        self.log("info", what="status_9c", wo=wo, status=None if st is None else f"{st:02X}")
+        if st is not None and st & bit:
+            raise FlashAbort(f"Steuergeraet meldet Status 0x{st:02X} ({wo}): Bit 1 gesetzt - der Bootloader wuerde auf "
+                             "27 01 keinen Seed geben, sondern die Login-Sperre setzen. Abgebrochen vor dem Login "
+                             "(Bedingung noch unbekannt; im Auto mit Wegfahrsperre war es bisher nicht gesetzt)")
+
     def programming_session(self):
+        self.login_erlaubt_pruefen("Anwendung, vor 10 85")
         self.status("Programmier-Session (10 85) ...")
         r = self.req([0x10, 0x85], timeout=3.0, what="session")
         if r[:2] != b"\x50\x85":
             raise FlashAbort(f"Session: Antwort {r.hex(' ')}")
 
+    def sperre_abwarten(self, max_s=1800.0):
+        """4MV: Login-Sperrzeit nach einem frueheren falschen Key. Waehrend sie laeuft, darf KEIN 27 01
+        kommen (startet sie neu). Abgefragt wird mit 1A 9C, die Sitzung mit 3E gehalten. True = war gesperrt."""
+        bit = getattr(self.p, "login_sperre_bit", 0)
+        if not bit or getattr(self.kwp, "simulated", False):
+            return False
+
+        def gesperrt():
+            try:
+                r = self.req([0x1A, 0x9C], timeout=2.0, what="status")
+            except Exception:
+                return None
+            return bool(len(r) > 5 and r[:2] == b"\x5a\x9c" and r[5] & bit)
+        g = gesperrt()
+        if not g:
+            return False
+        self.status("  Login-Sperrzeit laeuft (frueherer falscher Key, Marke im EEPROM). Warte, ohne 27 01 zu "
+                    "senden - jeder Login-Versuch wuerde sie neu starten ...")
+        t0 = last = time.monotonic()
+        while True:
+            time.sleep(2.0)
+            try:
+                self.req([0x3E], timeout=2.0, what="tester_present")
+            except Exception:
+                pass
+            now = time.monotonic()
+            if now - last >= 10.0:
+                last = now
+                g = gesperrt()
+                if g is False:
+                    self.status(f"  Sperrzeit abgelaufen nach {now - t0:.0f} s")
+                    self.log("info", what="sperrzeit", sekunden=round(now - t0))
+                    return True
+                if int(now - t0) % 60 < 10:
+                    self.status(f"  ... Sperrzeit laeuft noch ({(now - t0) / 60:.1f} min)")
+            if now - t0 > max_s:
+                raise FlashAbort(f"Login-Sperrzeit nach {max_s / 60:.0f} min nicht abgelaufen - Zuendung aus, "
+                                 "spaeter erneut versuchen")
+
+    def bootloader_pruefen(self):
+        """4MV: Bootloader-Kennung (1A 9B) mit der Version vergleichen, fuer die das SA2 geprueft ist.
+        Ein falscher Key setzt die Sperr-Marke im EEPROM - lieber vor dem Login aufhoeren."""
+        soll = getattr(self.p, "bootloader_kennung", b"")
+        if not soll or getattr(self.kwp, "simulated", False):
+            return
+        try:
+            r = self.req([0x1A, 0x9B], timeout=2.0, what="bootloader_ident")
+        except Exception as e:
+            self.status(f"  Bootloader-Kennung nicht lesbar ({e}) - weiter")
+            return
+        txt = bytes(r[2:]).decode("latin-1", "replace")
+        self.log("info", what="bootloader", ident=txt)
+        if soll in r:
+            self.status(f"  Bootloader: {soll.decode()}")
+            return
+        familie = soll.split(b" r")[0]
+        if familie in r:
+            raise FlashAbort(f"Bootloader-Version unbekannt ({txt.strip()!r}, geprueft ist {soll.decode()!r}) - "
+                             "Login abgebrochen: ein falscher Key wuerde die Login-Sperre im EEPROM setzen")
+        self.status(f"  Bootloader-Kennung ohne bekannte Version: {txt.strip()!r} - weiter")
+
     def login(self, sa2_script):
         self.status("Login (27 01 / 27 02) ...")
-        r = self.req([0x27, 0x01], timeout=3.0, what="seed")
+        self.bootloader_pruefen()
+        self.login_erlaubt_pruefen("Bootloader, vor 27 01")
+        self.sperre_abwarten()
+        try:
+            r = self.req([0x27, 0x01], timeout=3.0, what="seed")
+        except Exception as e:
+            if _nrc_of(e) != 0x37 or not getattr(self.p, "login_sperre_bit", 0):
+                raise
+            if not self.sperre_abwarten():
+                raise
+            r = self.req([0x27, 0x01], timeout=3.0, what="seed")
         seed_b = r[2:6]
         if len(seed_b) < 4:
             raise FlashAbort(f"Seed unvollstaendig: {r.hex(' ')}")

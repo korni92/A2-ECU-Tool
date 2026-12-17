@@ -20,7 +20,7 @@ hardware. For using the tool see the [README](../README.md) and the [user guide]
 | | Bosch MED7.5.11 | Magneti Marelli IAW 4MV |
 |---|---|---|
 | Car | A2 1.6 FSI (BAD) | A2 1.4 (BBY) |
-| Part number | 036906013x | 036906034xx |
+| Part number | 036906013F (Audi, Bosch 0261S01009); 036906013D (VW, 0261S01004) works too | 036906034xx |
 | CPU | Infineon C167 | Motorola 68k (CPU32) |
 | Flash | AM29F800BB, 1 MB, CPU address 0x800000 | 29F400BB, 512 KB, address 0x000000 |
 | Boot area (never written over OBD) | 0x800000–0x80FFFF | 0x000000–0x003FFF |
@@ -181,7 +181,17 @@ ROMSYS page sum wrong, the application does not start (the bootloader stays reac
 checks this before the login: it combines the boot area that is in the ECU (last flashed version, otherwise
 the original) with the program of the version and refuses the SGO path if the checksums do not hold. Programming the boot sector without erasing does not help either (19 of the 24 bytes
 need 0 → 1). A version change therefore needs the complete flash: boot mode, or OBD with **chip erase**
-(*BIN over OBD → Expert+*). The EEPROM layout is the same in 4628 and 5130 (identical page table, same EEPROM
+(*BIN over OBD → Expert+*).
+
+**VW unit as replacement:** a VW 036906013D (Bosch 0261S01004, software 5129) was flashed with the A2 software
+by chip erase and works in an A2: coding accepted, no faults (December 2026). Audi units carry Bosch hardware
+number 0261S01009, VW units 0261S01004 – on the label. *Identification* shows the numbers stored in the
+software (hardware and software number at 0x81918C, outside the ident area), so after the flash the VW unit
+reports 0261S01009 as well. The EEPROM has the same layout (VW units carry a `VWZ…` immobilizer
+ID; the one tested had the placeholder VIN `WAUZZZ8Z0N0000000`), so *Enter VIN* works there too; the
+immobilizer still has to be adapted to the car.
+
+The EEPROM layout is the same in 4628 and 5130 (identical page table, same EEPROM
 driver). After the change on the test ECU the EEPROM was kept as it was: all page checksums valid, immobilizer,
 VIN and coding unchanged, nothing reset to defaults; only operating data and the event log moved on. The same
 after the way back to 4628. EEPROM page 28/29 holds the ident of the software that ran last (`4699`, later
@@ -199,8 +209,21 @@ after the way back to 4628. EEPROM page 28/29 holds the ident of the software th
 | Read | `35` addr(3) `00` size(3) → `75 3F`, 58 bytes per `36` |
 | End | no ECU reset (`11`) in the bootloader: `82`, then ignition off/on |
 
-Open: how the application enters the bootloader on `10 85`, and which header the bootloader expects (the tool
-follows the key bytes after the reconnect).
+**Login lock:** a wrong key writes `0x55` to EEPROM 0x5A and starts a lock time (0x1C timer ticks). While
+the mark is set, the lock starts again every time the bootloader starts, and **every `27 01` during the lock
+answers `7F 27 37` (requiredTimeDelayNotExpired) and restarts it**. When it runs out, the bootloader clears the
+mark. The tool therefore reads `1A 9C` in the bootloader first (6th byte, bit 2 = lock running), keeps the
+session with `3E` and only sends `27 01` when the lock is over. It also compares the bootloader ident (`1A 9B`)
+with `MARELLI Boot4MV r06` – the version the SA2 was checked against – and stops before the login otherwise.
+**Status bit 1 triggers the lock:** on `27 01` the bootloader first looks at a status byte the application
+hands over (RAM 0xE8068, also the 6th byte of `1A 9C`). With **bit 1 set it gives no seed** – it sets the lock
+and the mark and answers `7F 27 37`. Seen on a Polo 036906034GM 5159 on the bench (December 2026): `1A 9C` before
+the attempt `00 FF FF 02`, after it `00 FF FF 06`. In the A2 car the byte was `01`. What bit 1 means is not known
+yet (programming condition from the application; possibly immobilizer or engine state). The tool reads the byte
+before `10 85` and again before `27 01` and stops if bit 1 is set.
+
+Open: which header the bootloader expects after `10 85` (the tool follows the key bytes after the reconnect),
+and how long a timer tick is.
 
 ## 5. SGO files
 
@@ -282,6 +305,7 @@ Boot mode is the way back when the bootloader itself is damaged. The 4MV has no 
 | Flash SGO over OBD | proven (safe and fast mode) | implemented, untested |
 | Complete BIN over OBD (changes only / all) | proven | – |
 | Complete BIN over OBD with chip erase (incl. boot area, version change 4699 → 5130 → 4628) | **proven** (12.12.2026) | – |
+| VW 036906013D (0261S01004) with A2 software in an A2 | **proven** (coding ok, no faults) | – |
 | SGO with the built-in template | blocks identical to the original-template SGO; flashing still to be confirmed | – |
 | Boot mode flash + EEPROM read/write | proven | – |
 | Finalizing / forced finalizing after read | proven | – |

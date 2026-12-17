@@ -949,6 +949,17 @@ def cmd_diag(a):
                 say("")
                 for line in flash_status_text(raw):
                     say("  " + line)
+            elif p.login_verbot_bit:
+                try:
+                    raw = k.read_ident(0x9C)
+                except d.NegativeResponse:
+                    raw = None
+                if raw and len(raw) >= 4:
+                    st = raw[3]
+                    say("")
+                    say(f"  Status 0x{st:02X}" + (": Login-Sperre aktiv (Marke im EEPROM)" if st & p.login_sperre_bit else "")
+                        + ("; Bit 1 gesetzt - Login ueber OBD wuerde die Sperre ausloesen, Lesen/Flashen bricht vorher ab"
+                           if st & p.login_verbot_bit else ""))
         elif a.aktion == "eeprom":
             if p.key not in ("med7", "me7"):
                 raise WerkstattError(f"{p.key}: EEPROM ueber OBD nicht vorgesehen (nur MED7/ME7, Spiegel 0x600000)")
