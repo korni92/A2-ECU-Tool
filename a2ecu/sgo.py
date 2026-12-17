@@ -381,17 +381,52 @@ EINGEBAUT = {
         fmt=0x11,
     ),
     "4mv": dict(
-        baud=bytes.fromhex("03000000cecfd3cb00000000000000a028000014cecdca000000000000000048e8010087cdcbc6d3c9"
-                           "00000000000000cf0300a7" + "00" * 32),
+        # Exakte Kopf-Parameter aus originaler 4MV-SGO (036906034CA_5949.sgo): 10400 Baud (0x28A0), 84 Byte
+        baud=bytes.fromhex("01000000cecfd3cb00000000000000a028000014" + "00" * 64),
         rei=bytes.fromhex("01000000020000000300000000000000" + "00" * 16),
-        acp=bytes.fromhex("0028020800"),
+        acp=bytes.fromhex("0602020800"),
         sa2=bytes.fromhex("68059302e1423a81818734611200814a06828706a3f203870a456428494c"),   # Boot4MV r06 0x1612
         fmt=0x01,
-        key=bytes.fromhex("da677839f65b1594"),              # gueltiger 8-Byte-Schluessel (Positionen 0..7)
+        key=bytes.fromhex("da677839f65b1594"),              # Schluessel aus originaler 4MV-SGO (Positionen 0..7)
     ),
 }
 BOSCH_TEXT = (" " * 208 + "\r\n[SOURCE]\nA2-ECU-Tool\n[CHECKSUM]\n000000\n[FORMAT]\n"
               "BCB Type1 (C) R. Bosch GmbH 2000 K3/EMW3-Ws\n[START_ADDRESS]\n0\n[END_ADDRESS]\n0\n\x1a")
+
+
+def ident_aus_image(img: bytes):
+    """Liest Teilenummer und 4-stellige SW-Version aus einem 4MV/MED7-Flash-Image (oder ('A2ECU', '0000'))."""
+    # 4MV: z.B. b"036906034CA  MARELLI 4MV       5949"
+    m = re.search(rb"(036906034[A-Z0-9]{1,2})\s+MARELLI 4MV\s+(\d{4})", bytes(img))
+    if m:
+        tn, ver = m.group(1).decode("ascii"), m.group(2).decode("ascii")
+        return f"{tn}_{ver}.sgm", ver
+    # MED7: z.B. b"036906013F" + 4-stellige SW-Version im Ident-Bereich 0x18000..0x18200 / 0x10B00..0x10C00
+    m = re.search(rb"(036906013[A-Z0-9]{1,2})", bytes(img))
+    if m:
+        tn = m.group(1).decode("ascii")
+        vm = re.search(rb"(\d{4})", bytes(img[0x10B70:0x10B90])) if len(img) > 0x10B90 else None
+        ver = vm.group(1).decode("ascii") if vm else "0000"
+        return f"{tn}_{ver}.sgm", ver
+    return "A2ECU.sgm", "0000"
+
+
+def build_for_profile(profile, img: bytes, template=None, name=None, version=None):
+    """Baut eine SGO aus einem Flash-Image fuer ein Profil (4mv/med7).
+    Mit Vorlage-SGO: uebernimmt deren Kopf/Layout (bevorzugt).
+    Ohne Vorlage-SGO: nutzt die eingebaute Vorlage + profile.sgo_layout.
+    Gibt (Sgo, ist_eingebaut) zurueck."""
+    if len(img) != profile.image_size:
+        raise ValueError(f"Image hat {len(img)} Byte, {profile.key} erwartet {profile.image_size}")
+    if template is not None:
+        return template.rebuild(img, profile.image_base, default_block_checksum), False
+    tmpl = eingebaute_vorlage(profile.key)
+    if tmpl is None or not profile.sgo_layout:
+        raise ValueError(f"Fuer Profil {profile.key} gibt es keine eingebaute SGO-Vorlage - bitte Vorlage-SGO angeben")
+    auto_name, auto_ver = ident_aus_image(img)
+    blocks = [(s, bytes(img[s - profile.image_base:e - profile.image_base + 1]), profile.sgo_format)
+              for s, e in profile.sgo_layout]
+    return synthesize(tmpl, name or auto_name, version or auto_ver, blocks, default_block_checksum), True
 
 
 def eingebaute_vorlage(profil_key, name="A2ECU.sgm", version="0000"):

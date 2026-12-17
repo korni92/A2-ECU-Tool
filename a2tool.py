@@ -1450,12 +1450,15 @@ def cmd_sgo(a):
             f.write(img)
         ok(f"{a.aus}: 0x{p.image_base:06X}-0x{p.image_base + p.image_size - 1:06X} ({p.key}), SHA {werkstatt.sha256(bytes(img))[:16]}")
     elif a.aktion == "bauen":
-        x = sgomod.Sgo.load(a.vorlage)
-        p = profiles.get(a.profil or profiles.guess_from_sgo(x))
         with open(a.image, "rb") as f:
             img = bytearray(f.read())
+        eingebaut = a.vorlage in ("-", "eingebaut", "auto")
+        x = None if eingebaut else sgomod.Sgo.load(a.vorlage)
+        p = profiles.get(a.profil or (profiles.guess_from_sgo(x) if x is not None else _profil_fuer_datei(bytes(img), None).key))
         if len(img) != p.image_size:
             raise WerkstattError(f"Image hat {len(img)} Byte, {p.key} erwartet {p.image_size}")
+        if eingebaut:
+            warn(f"Keine Vorlage-SGO angegeben - nutze eingebaute {p.key}-Vorlage")
         for spec in a.patch or []:
             adr, vals = spec.split("=")
             adr = int(adr, 0)
@@ -1471,10 +1474,11 @@ def cmd_sgo(a):
                 report_cs(checksums.check(p.key, img))
             else:
                 warn("Nicht korrigiert. Auf Wunsch: --pruefsumme-korrigieren")
-        new = x.rebuild(img, p.image_base, sgomod.default_block_checksum)
+        new, _ = sgomod.build_for_profile(p, bytes(img), template=x)
         with open(a.aus, "wb") as f:
             f.write(new.raw)
-        ok(f"{a.aus} SHA {werkstatt.sha256(new.raw)[:16]}" + ("  (identisch mit Vorlage)" if new.raw == x.raw else ""))
+        ok(f"{a.aus} SHA {werkstatt.sha256(new.raw)[:16]}"
+           + ("  (identisch mit Vorlage)" if x is not None and new.raw == x.raw else ""))
 
 
 # =========================================================================== Pruefsumme (Einzelwerkzeug)
