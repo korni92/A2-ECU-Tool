@@ -4,17 +4,17 @@ Read, back up, modify and flash the engine control units of the **Audi A2** – 
 or in boot mode – with a workshop-style safety net: untouchable originals, reproducible versions,
 checksums that are always checked, dry runs against a simulated ECU, and a logged way back.
 
-| ECU | Car | Diagnostics | OBD read | OBD flash | Boot mode |
-|---|---|---|---|---|---|
-| **Bosch MED7.5.11** | A2 1.6 FSI (BAD) | **proven** | **proven** | **proven on a test ECU** (SGO and complete BIN) | flash + EEPROM read/write, **proven** |
-| **Magneti Marelli 4MV** | A2 1.4 (BBY) | **proven in a car** | implemented, untested | implemented from the disassembled bootloader, untested | – |
-| Bosch ME7.1.1 | reference only (SGO format) | – | – | – | – |
+| ECU | Car | Diagnostics & Service | OBD Flash Read | OBD Flash Write | EEPROM | Boot mode |
+|---|---|---|---|---|---|---|
+| **Bosch MED7.5.11** | A2 1.6 FSI (BAD) | **proven** (KWP2000 + KWP1281) | **proven** | **proven on a test ECU** (SGO and complete BIN) | OBD read + boot mode read/write, **Virgin** | flash + EEPROM read/write, **proven** |
+| **Magneti Marelli 4MV** | A2 1.4 (BBY) | **proven** (car & bench, KWP2000 + KWP1281) | **proven** (512 KB, `--direkt` on bench) | **proven on hardware** (496 KB SGO/BIN, e.g. `GM 5159` → `CA 5949`) | **OBD read (`2C/21`, PIN/Immo3) & K-Line write without opening** (8 KB helper, Virgin & 95080 dump), **proven** | – (not needed) |
+| Bosch ME7.1.1 | reference only (SGO format) | – | – | – | – | – |
 
 The user interface and all output are available in **English and German** (selector at the top right).
 
 > ⚠️ **This writes to engine control units.** A wrong or interrupted write can leave the car undrivable.
 > Start on a spare/bench ECU, keep a complete backup (flash **and** EEPROM), and know how to recover it
-> in boot mode before you flash anything in a car. No warranty – see [LICENSE](LICENSE).
+> before you flash anything in a car. No warranty – see [LICENSE](LICENSE).
 
 ---
 
@@ -28,7 +28,7 @@ no Python, no installation. Everything (including the boot mode tool) is built i
 2. Double-click. Windows SmartScreen may warn about an unknown publisher: *More info → Run anyway*.
 3. Set the FTDI latency timer of your K-Line cable to **1 ms** (once): Device Manager → Ports (COM & LPT) →
    *USB Serial Port (COMx)* → Properties → Port Settings → Advanced → Latency Timer = 1.
-   The default of 16 ms makes the 5-baud init unreliable. *Environment* in the tool shows the current value.
+   The default of 16 ms makes the 5-baud init and 4MV bench sync unreliable. *Environment* in the tool shows the current value.
 
 **Linux** – `A2-ECU-Tool-linux`
 ```
@@ -45,8 +45,17 @@ Without arguments the file opens the graphical interface. With arguments it is t
 
 - **K-Line:** a KKL / "VAG-COM" USB cable with an FTDI chip (FT232R). Dongles like OBDeleven/OBD11 do not work –
   the tool needs raw access to the K-Line.
-- **Power:** ignition on, engine off, battery charger connected while flashing (MED7 full flash ≈ 17–25 min).
-- **4MV EEPROM:** only with a clip/programmer for now (95080); import the file as EEPROM original.
+- **Power:** ignition on, engine off, battery charger connected while flashing (4MV full flash ≈ 9–10 min,
+  MED7 full flash ≈ 17–25 min).
+- **4MV without opening the ECU (`Boot4MV r06`):**
+  - **OBD EEPROM read (`0x2C/0x21`):** reads the active 95080 RAM mirror (`0x000–0x395`) including Immo3 status,
+    **PIN/SKC**, VIN, Immo-ID and bootloader counters without login.
+  - **Bench bootloader direct entry (`--direkt`):** enters `Boot4MV r06` directly on power-on (`0x80 → 0x55 → 'JV'`)
+    without needing an immobilizer/cluster on the bench (prevents triggering the 31-minute login lock timer).
+  - **95080 EEPROM write over K-Line (no opening):** temporarily flashes an 8 KB helper into sector 1
+    (`0x004000–0x005FFF`), writes the Virgin block or a full 95080 dump via `Boot4MV r06`'s native SPI routine,
+    and restores the active 8 KB afterwards with a guided countdown timer and automatic fallback. Sector 0
+    (`Boot4MV r06`, `0x0000–0x3FFF`) is hardware write-protected.
 - **Boot mode (MED7 only, ECU opened):** ECU without power, bridge **pin 24 of the flash chip to ground via
   1 kΩ**, switch power on and keep the bridge until the first boot mode action has connected. The bridge can
   then be removed; several boot mode actions (read flash, read/write EEPROM, write flash) work one after another
@@ -55,18 +64,20 @@ Without arguments the file opens the graphical interface. With arguments it is t
 
 ## The interface at a glance
 
-Top: ECU, serial port, *Connection* options (KWP header, byte log, K-Line baud rate), language, *Environment*
-(what is installed, what is missing). The K-Line baud rate is found automatically where the profile allows it
-(4MV: KWP1281 at ~9800 baud, then KWP2000 at 10400; *Diagnostics → Scan baud rate* if that fails) and remembered
-per ECU.
+Top: ECU, serial port, *Connection* options (KWP header, byte log, K-Line baud rate), language (`DE`/`EN`),
+*Environment* (what is installed, what is missing). The K-Line baud rate is found automatically where the profile
+allows it (4MV: KWP1281 at ~9800 baud, then KWP2000 at 10400; *Diagnostics → Scan baud rate* if that fails) and
+remembered per ECU.
 Below: the selected ECU, whether a **way back** exists (an original flash), and what was flashed last.
+Profile-specific controls (e.g. MED7 boot mode / chip erase vs. 4MV K-Line EEPROM) are shown automatically based
+on the selected ECU profile.
 
 | Tab | What it is for |
 |---|---|
-| **Diagnostics** | Identification (part number, software version, flash status), read/clear fault memory, read EEPROM via OBD (MED7), find the K-Line baud rate. Normal session: no login, no counters touched. |
-| **Read / Back up** | Read the flash via OBD or boot mode, read the EEPROM in boot mode, import files (BIN, SGO, EEPROM). Imported files become read-only *originals*; export (BIN/SGO) or remove them with confirmation. A complete backup = flash **and** EEPROM. |
-| **Versions & Flashing (OBD)** | Create versions (patches, ranges from other files, complete file), fix checksums into a new version, build the SGO, dry run, flash via OBD, restore the original. |
-| **Expert** | Complete BIN via OBD (changes only / everything, checksum abort / fix / none), software version change via chip erase (the ECU keeps its ident), write flash and EEPROM in boot mode. |
+| **Diagnostics & Service** | Identification (part number, SW version, flash status, 4MV lock timer), read/clear fault memory, read EEPROM via OBD (MED7 & 4MV incl. PIN/Immo3), scan baud rate. Plus **VAG KWP1281 Service** for any address (`0x01`, `0x17`, …): login, measuring blocks, coding, and adaptation (e.g. Ch. 50 Immo3 / Ch. 60 throttle body). |
+| **Backup / EEPROM** | Read flash via OBD (MED7 & 4MV with `--direkt` bench mode) or MED7 boot mode, read MED7 EEPROM in boot mode, import/inspect/export/remove read-only *originals* (BIN, SGO, EEPROM with PIN/Immo3 decoding). |
+| **Flash** | Create versions (patches, ranges, complete file), fix checksums into a new version, build SGO (built-in templates for both MED7 and 4MV), dry run, flash via OBD (version or SGO file), restore original. For **4MV**: guided K-Line 95080 EEPROM write (*Write Virgin*, *Write 95080 file*, *8 KB emergency restore*) with countdown timer. For **MED7**: Expert BIN via OBD, chip erase, and boot mode writing. |
+| **Tools** | Offline standalone tools (no ECU needed) for 4MV and MED7.5.11: **SGO ↔ BIN** (unpack/build with optional template SGO or built-in template), **Checksums** (verify & fix all 3 4MV sums / all 71+2 MED7.5.11 sums), and **EEPROM & Factory State (Virgin)** inspection/generation. |
 
 Every action shows a step list with ✓/▶/✗, an overall progress bar and the full log. Every write must be
 confirmed by typing a word (`FLASHEN`, `EEPROM`, `EXPERTE`, …) – the words are the same in both languages.
@@ -78,50 +89,70 @@ confirmed by typing a word (`FLASHEN`, `EEPROM`, `EXPERTE`, …) – the words a
 
 1. **Originals are untouchable.** Imported with SHA-256 and checked before every use.
 2. **Versions are reproducible.** Base (original or version) plus a list of changes, stored in `stand.json`.
-3. **Checksums are always checked, never silently fixed.** On import, read, every new version and right before
-   every write. Fixing only on request and always into a *new* version/file. In the expert BIN path you choose:
-   abort (default, before the ECU is even logged in), fix, or flash without fixing.
+3. **Checksums are always checked, never silently fixed.** Full coverage for both **4MV** (App-ROM `0x7FFE8`,
+   Full-ROM `0x7FFBE`, Safety/MoF `0x7FFEC`) and **MED7.5.11** (64+2 Multipoint `0x1FBDE`, 2 MoF `0x142A6`,
+   Main-ROM `0xFFFE0`, 2 Boot-Header `0x001E0`, ROMSYS `0x808000`). Fixing only on request and always into a
+   *new* version/file.
 4. **No write without a way back.** Flashing is blocked until an original flash of this ECU is imported.
-5. **The boot area is protected.** OBD never erases or writes it (exception: expert chip erase). Boot mode writes
-   the complete flash; a changed boot area needs the extra confirmation `BOOTLOADER`.
-6. **Dry run first.** `Dry run` plays the complete procedure against a simulated ECU.
-7. **Everything is logged.** Every request and response as JSONL in `werkstatt/<ECU>/protokoll/`. If an attempt
-   breaks off after the erase command, the ECU state is marked "UNSICHER" (uncertain).
+5. **The boot area is protected.** OBD never erases or writes it (exception: MED7 expert chip erase).
+6. **Dry run first.** `Dry run` plays the complete procedure against a simulated ECU (`Sim4MV` / `SimBosch`).
+7. **Everything is logged.** Every request and response as JSONL in `werkstatt/<ECU>/protokoll/`.
+8. **Factory Virgin instead of Immo-Off.** Both 4MV and MED7.5.11 support resetting spare ECUs to the OEM
+   unadapted Immo3 factory state (*Virgin*, PIN `FFFF`, VIN `XXXX...`) so they can be properly adapted to the
+   target vehicle's cluster via channel 50 while keeping the immobilizer intact.
 
-### MED7 flash status (EEPROM 0x1E8–0x1EA)
+### MED7 & 4MV flash status
 
-*Identification* shows the bootloader's bookkeeping: **flags** (0x1E8), **bootloader logins** (0x1E9) and
-**completed programmings** (0x1EA). Bit 7 of the flags is set by every bootloader login (reading included) and
-cleared when a programming is finalized – like an official tester, the tool sends the finalizing check at the end.
-Reading via OBD can optionally finalize as well (*then finalize: clear bit 7*), and the counters can be set in
-boot mode (*Expert → Write EEPROM*).
+* **MED7 (EEPROM `0x1E8–0x1EA`):** *Identification* shows flags (`0x1E8`), bootloader logins (`0x1E9`) and
+  completed programmings (`0x1EA`). Bit 7 is set on every bootloader login and cleared on finalizing.
+* **4MV (`1A 9C` & `1A D0`):** *Identification* shows `Boot4MV r06`, the flash status byte (`0x00` = ready,
+  `0x02` = Immo3 active / use `--direkt` on the bench, `0x04` = login lock active), and reads the remaining
+  login lock time from RAM (`0x0E5F50`).
+
+## Architecture (modular ECU plugins)
+
+The codebase is organized around decentralized ECU plugins and shared protocol modules:
+
+```
+a2ecu/
+  ecu/
+    base.py          # Profile, Capabilities, EcuPlugin base class
+    kwp.py           # Shared K-Line transport, KWP2000, Boot4MV --direkt & VAG KWP1281 service
+    sgo_bin.py       # Shared SGO <-> BIN unpacker & builder (with built-in 4MV & MED7 templates)
+    mv4/             # Magneti Marelli IAW 4MV (mv4.py, mv4chk.py, mv4eeprom.py, mv4kline_ee.py, mv4oneclick.py)
+    med7511/         # Bosch MED7.5.11 (med7511.py, med7511chk.py, med7511eeprom.py, med7511oneclick.py)
+    me7/             # Bosch ME7.1.1 reference (me7.py, me7chk.py)
+  gui/               # Capability-driven modular Tk/ttk UI (app.py, dialogs.py, tab_*.py)
+```
 
 ## Command line
 
-The same file (or `python a2tool.py` from source) is the command line tool. Command names are German:
+The same file (or `python3 a2tool.py` from source) is the command line tool. Command names are German:
 
 | Command | Meaning |
 |---|---|
 | `geraet anlegen NAME --profil med7\|4mv` | create an ECU (workshop folder) |
 | `import NAME FILE` | import a dump/SGO/EEPROM as read-only original |
-| `diag ident\|fehler\|loeschen\|eeprom NAME --port P` | identification / read faults / clear faults / read EEPROM (MED7) |
+| `diag ident\|fehler\|loeschen\|eeprom NAME --port P` | identification / read faults / clear faults / read EEPROM (MED7 & 4MV) |
+| `diag messen\|codieren\|anpassen NAME --port P ...` | VAG KWP1281 service: measuring blocks, coding, adaptation (e.g. `--kanal 50 --wert PIN`) |
 | `diag baudsuche NAME --port P [--bereich 8600:11400:200]` | find the K-Line baud rates (KWP1281 and KWP2000) |
-| `obd lesen NAME --port P [--abschluss-erzwingen]` | read the flash via OBD |
+| `obd lesen NAME --port P [--direkt] [--abschluss-erzwingen]` | read the flash via OBD (`--direkt` for 4MV on bench) |
+| `obd eeprom-schreiben NAME --virgin\|--datei F\|--nur-wiederherstellen --port P` | **4MV:** write 95080 EEPROM (Virgin / 1024 B file) or 8 KB emergency restore over K-Line without opening |
 | `stand neu NAME VERSION --basis o1 --patch 0x810B7C=0x34,0x36` | new version with patches |
 | `stand korrigieren NAME VERSION` | fix checksums into a new version |
-| `stand sgo NAME VERSION` | build the SGO for OBD flashing |
-| `obd flashen NAME VERSION --port P [--trocken] [--modus schnell]` | flash a version via OBD (`--trocken` = dry run) |
+| `stand sgo NAME VERSION` | build the SGO for OBD flashing (built-in templates for 4MV & MED7) |
+| `obd flashen NAME VERSION --port P [--trocken] [--direkt] [--modus schnell]` | flash a version via OBD (`--trocken` = dry run) |
 | `obd flashen NAME --sgo FILE.sgo --port P` | flash a finished SGO file |
-| `obd flashen NAME --bin FILE.bin --port P [--schreiben aenderungen\|alles] [--pruefsumme abbrechen\|korrigieren\|ohne]` | expert: complete BIN via OBD |
+| `obd flashen NAME --bin FILE.bin --port P [--schreiben aenderungen\|alles] [--pruefsumme abbrechen\|korrigieren\|ohne]` | expert (MED7): complete BIN via OBD |
 | `obd zurueck NAME --port P` | restore the original |
-| `boot lesen\|schreiben NAME ...` | boot mode: read / write complete flash |
-| `boot eeprom-lesen\|eeprom-schreiben NAME ...` | boot mode: read / write EEPROM (`--flags 0x00 --logins N --programmierungen N` or `--datei`) |
+| `boot lesen\|schreiben NAME ...` | MED7 boot mode: read / write complete flash |
+| `boot eeprom-lesen\|eeprom-schreiben NAME ...` | MED7 boot mode: read / write 95040 EEPROM (`--flags`, `--fgn`, or `--datei`) |
 | `export NAME oN\|sN FILE [--als bin\|sgo\|original]` | save an original or version as BIN / SGO |
 | `entfernen NAME oN\|sN` | remove an original or version (with confirmation) |
 | `stand liste\|zeige\|diff NAME ...` | list / show / compare originals and versions |
-| `sgo info\|entpacken FILE` | show / unpack any 4MV or Bosch SGO |
-| `pruefsumme pruefen\|korrigieren FILE` | check / fix checksums of any file |
-| `eeprom zeige\|fgn FILE [VIN]` | MED7 EEPROM file: show status/VIN, write a copy with a new VIN (offline) |
+| `sgo info\|entpacken\|bauen FILE ...` | inspect / unpack / build any 4MV or MED7 SGO offline |
+| `pruefsumme pruefen\|korrigieren FILE` | check / fix checksums of any 4MV or MED7 file |
+| `eeprom zeige\|fgn\|virgin FILE ...` | inspect 4MV/MED7 EEPROM (PIN/Immo3/VIN), set VIN (MED7), or create Virgin EEPROM offline |
 | `umgebung` | show what is installed and missing |
 
 `--help` after any command lists all options. Port: `--port COM3` / `--port /dev/ttyUSB0` or `A2ECU_PORT`.

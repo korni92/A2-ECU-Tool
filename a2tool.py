@@ -369,9 +369,151 @@ def _preflight(g, s, allow_experimental):
     return x, img
 
 
+def _obd_4mv_eeprom_schreiben(g, a):
+    """4MV: 95080-EEPROM ueber K-Line schreiben ohne Oeffnen (8-KB-Sektor-Helfer in Boot4MV r06)."""
+    from a2ecu.ecu.mv4 import mv4eeprom, mv4kline_ee
+    p = g.profile
+    if p.key != "4mv":
+        raise WerkstattError(f"{p.key}: obd eeprom-schreiben (8-KB-Helfer) ist nur fuer 4MV (Boot4MV r06)")
+    fl_orig = [o for o in g.flash_originale() if o["art"] == "flash"]
+    if not fl_orig:
+        raise WerkstattError("Vorher muss ein komplettes 512-KB-Flash-Original gelesen/importiert sein "
+                             "(wird fuer die 8-KB-Wiederherstellung 0x004000-0x005FFF gebraucht!)")
+    orig_flash = g.read_original(fl_orig[0]["id"])
+    # WICHTIG: Die 8 KB (0x004000-0x005FFF) muessen zum AKTUELL im Steuergeraet geflashten Stand passen!
+    # Wurde nach dem Original-Backup ein anderer Stand geflasht (z.B. s1 = 036906034CA_5949 auf einer GM-ECU),
+    # wuerden die 8 KB aus o3 (GM) nicht zum Rest 0x006000-0x07FFFF (CA) passen.
+    im_sid = (g.meta.get("im_steuergeraet") or {}).get("stand")
+    flash_backup = None
+    quelle_txt = fl_orig[0]["id"]
+    if im_sid and not str(im_sid).startswith("UNSICHER"):
+        try:
+            st_akt = g.stand(im_sid)
+            cand = bytearray(g.stand_image(st_akt))
+            if b"MARELLI Boot4MV r06" not in cand[:0x4000]:
+                cand[:0x4000] = orig_flash[:0x4000]
+            flash_backup = bytes(cand)
+            quelle_txt = f"Stand {st_akt['id']} '{st_akt['name']}'"
+        except Exception:
+            flash_backup = None
+    if flash_backup is None:
+        flash_backup = orig_flash
+    orig_8k = mv4kline_ee.original_sector_8kb(flash_backup)
+    sgo_restore = mv4kline_ee.build_sector_sgo(orig_8k, name="4MV_EE_RST.sgm")
+
+    if getattr(a, "nur_wiederherstellen", False) or getattr(a, "phase", "alle") == "2":
+        say(f"  Phase 2 / Wiederherstellung: 8 KB (0x004000-0x005FFF aus {quelle_txt}, Summe "
+            f"{sgo_restore.blocks[0].checksum:04X}) zurueckflashen ...")
+        if a.trocken:
+            ok(f"Trockenlauf Phase 2: 8-KB-Restore-SGO aus {quelle_txt} bereit (Summe "
+               f"{sgo_restore.blocks[0].checksum:04X})")
+            return
+        logp = g.protokoll_pfad("4mv_ee_restore")
+        port = port_of(a)
+        kbaud = getattr(a, "kline_baud", None)
+        if getattr(a, "direkt", False):
+            mv4kline_ee.flash_sector_direkt(sgo_restore, port, kbaud=kbaud,
+                                            verbose=a.verbose, log_path=logp, status=say, direkt=True)
+        else:
+            # Nach dem Helfer-Lauf ist die ECU bereits per RTS in Boot4MV r06 (und 0A F5 ist geloescht):
+            # erst direkt per 5-Baud 0x01 versuchen, bei Bedarf automatisch --direkt.
+            try:
+                mv4kline_ee.flash_sector_direkt(sgo_restore, port, kbaud=kbaud or 10400,
+                                                verbose=a.verbose, log_path=logp, status=say, direkt=False)
+            except Exception as e:
+                warn(f"Direktverbindung zu Boot4MV ({e}) -> weiche auf --direkt aus ...")
+                mv4kline_ee.flash_sector_direkt(sgo_restore, port, kbaud=kbaud,
+                                                verbose=a.verbose, log_path=logp, status=say, direkt=True)
+        ok(f"8 KB (0x004000-0x005FFF aus {quelle_txt}) wiederhergestellt und App-Marke 0A F5 gesetzt!")
+        say(f"  Protokoll: {logp}")
+        say("  Jetzt 12 V kurz aus/an -> mit 'a2tool diag eeprom " + g.name + " --port ...' das neue 95080-EEPROM pruefen.")
+        g.verlauf(aktion="obd_eeprom_restore", quelle=quelle_txt)
+        return
+
+    # Ziel-EEPROM bestimmen (--virgin oder --datei)
+    ee_origs = [o for o in g.meta["originale"] if o["art"] == "eeprom"]
+    old_ee = g.read_original(ee_origs[-1]["id"]) if ee_origs else None
+    if getattr(a, "virgin", False):
+        if old_ee is None:
+            raise WerkstattError("Fuer --virgin zuerst einmal 'a2tool diag eeprom " + g.name + " --port ...' "
+                                 "ausfuehren, damit ein EEPROM-Original als Sicherung vorliegt!")
+        target_ee, diff = mv4eeprom.mv4_virgin(old_ee)
+        say(f"  4MV-Auslieferungszustand (Virgin) aus {ee_origs[-1]['id']} erzeugt ({len(diff)} Byte geaendert):")
+        for ln in mv4eeprom.mv4_bericht(target_ee):
+            say("    " + ln)
+        ziel_pfad = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_4mv_virgin_ziel.bin")
+        with open(ziel_pfad, "wb") as fo:
+            fo.write(target_ee)
+    elif getattr(a, "datei", None):
+        with open(a.datei, "rb") as fi:
+            target_ee = fi.read()
+        if len(target_ee) != mv4eeprom.MV4_SIZE:
+            raise WerkstattError(f"{a.datei}: erwartet {mv4eeprom.MV4_SIZE} Byte (95080), erhalten {len(target_ee)}")
+        say(f"  Ziel-EEPROM aus {a.datei}:")
+        for ln in mv4eeprom.mv4_bericht(target_ee):
+            say("    " + ln)
+    else:
+        raise WerkstattError("Fuer 'obd eeprom-schreiben' bitte --virgin, --datei DATEI oder --nur-wiederherstellen angeben")
+
+    if getattr(a, "virgin", False):
+        writes = mv4kline_ee.virgin_writes(target_ee)
+    else:
+        # Bei --datei IMMER komplett schreiben (0x000..0x395), nie blind gegen letztes Original diffen
+        writes = mv4kline_ee.diff_eeprom_writes(target_ee, old_ee=None)
+    warte_s = max(3, int((len(writes) + 2) * 0.015) + 3)
+    say(f"  Zu schreibende 95080-Bytes: {len(writes)} (+ 2 Bytes 0x05E/0x05F Einmal-Marke, "
+        f"Laufzeit ~{(len(writes)+2)*0.012:.1f} s -> nach Neustart mind. {warte_s} s warten)")
+    sgo_helper, _ = mv4kline_ee.dry_run_helper_cycle(flash_backup, writes, status=say)
+    if a.trocken:
+        ok("Trockenlauf abgeschlossen (kein Schreiben an Hardware)")
+        return
+
+    if not (getattr(a, "ja", False) or confirm_word(
+        f"4MV 95080-EEPROM von {g.name} ueber K-Line beschreiben ({len(writes)} Byte).\n"
+        f"Ablauf: (1) 8-KB-Helfer flashen (~12 s), (2) 12 V kurz aus/an (mind. {warte_s} s warten), "
+        "(3) aktive 8 KB zurueckflashen (~12 s). Boot4MV r06 bleibt dabei unberuehrt.",
+        "EEPROM",
+    )):
+        say("  Abgebrochen.")
+        return 1
+
+    port = port_of(a)
+    kbaud = getattr(a, "kline_baud", None)
+    log1 = g.protokoll_pfad("4mv_ee_helper")
+    say("\n  === Phase 1/2: 8-KB-EEPROM-Helfer (0x004000-0x005FFF) per --direkt flashen ===")
+    mv4kline_ee.flash_sector_direkt(sgo_helper, port, kbaud=kbaud, verbose=a.verbose,
+                                    log_path=log1, status=say, direkt=True)
+    ok(f"Phase 1 fertig (Helfer in 0x004000-0x005FFF, Protokoll: {log1})")
+    if getattr(a, "phase", "alle") == "1":
+        say(f"  Jetzt 12 V fuer ~3 s AUS, dann EIN (mind. {warte_s} s warten - Helfer schreibt {len(writes)} Bytes ins 95080), "
+            "danach Phase 2 (--phase 2) ausfuehren.")
+        return
+
+    say("\n  === Zwischenschritt: 95080-EEPROM schreiben ===")
+    say("  1. Steuergeraet 12 V fuer ca. 3 Sekunden AUSSCHALTEN.")
+    say("  2. Steuergeraet 12 V EINSCHALTEN und 3 Sekunden warten (Helfer schreibt in ~1 s ins 95080).")
+    _eingabe("  Wenn 12 V wieder an ist und 3 s gewartet wurden, ENTER druecken fuer Phase 2 (8-KB-Restore) ... ")
+
+    say("\n  === Phase 2/2: Originale 8 KB (0x004000-0x005FFF) wiederherstellen ===")
+    log2 = g.protokoll_pfad("4mv_ee_restore")
+    try:
+        mv4kline_ee.flash_sector_direkt(sgo_restore, port, kbaud=kbaud or 10400,
+                                        verbose=a.verbose, log_path=log2, status=say, direkt=False)
+    except Exception as e:
+        warn(f"Direktverbindung zu Boot4MV ({e}) -> weiche auf --direkt aus ...")
+        mv4kline_ee.flash_sector_direkt(sgo_restore, port, kbaud=kbaud,
+                                        verbose=a.verbose, log_path=log2, status=say, direkt=True)
+    ok("4MV-95080-EEPROM geschrieben und originale 8 KB wiederhergestellt!")
+    say(f"  Protokolle: {log1} | {log2}")
+    say("  Jetzt 12 V kurz aus/an und mit 'a2tool diag eeprom " + g.name + " --port ...' das Ergebnis pruefen!")
+    g.verlauf(aktion="obd_eeprom_schreiben", bytes_geschrieben=len(writes))
+
+
 def cmd_obd(a):
     g = Geraet(ROOT, a.name)
     p = g.profile
+    if a.aktion == "eeprom-schreiben":
+        return _obd_4mv_eeprom_schreiben(g, a)
     import dataclasses
     p3 = None                    # Pause nach jeder Antwort: immer nach Norm (P3min 55 ms)
     if getattr(a, "modus", "sicher") == "schnell" and a.aktion != "lesen":
@@ -932,6 +1074,56 @@ def _baudsuche(g, a):
     return 0
 
 
+def _diag_kwp1281(g, a):
+    """Steuergeraeteuebergreifende VAG-KWP1281-Diagnose (Messwertblock, Codierung, Anpassung Kanal 50/60)."""
+    from a2ecu.ecu import kwp
+    adr = int(a.adresse, 0) if getattr(a, "adresse", None) else g.profile.kline_addresses[0]
+    baud = int(a.kline_baud) if getattr(a, "kline_baud", None) else (9800 if g.profile.key == "4mv" else 10400)
+    with kwp.Kwp1281Session(port_of(a), address=adr, baud=baud, verbose=a.verbose, status=say) as s:
+        ok(f"KWP1281 verbunden (Adresse 0x{adr:02X}, {baud} Baud)")
+        for line in s.ident:
+            say("  " + line)
+        if getattr(a, "login", None) is not None:
+            pin = int(a.login, 0)
+            if not s.kwp.login(pin):
+                raise WerkstattError(f"KWP1281 Login {pin:05d} abgelehnt (NACK)")
+            ok(f"Login {pin:05d} akzeptiert")
+        if a.aktion == "messen":
+            if a.gruppe is None:
+                raise WerkstattError("--gruppe angeben (z.B. --gruppe 1)")
+            zellen = s.kwp.read_group(a.gruppe)
+            ok(f"Messwertblock {a.gruppe:03d} ({len(zellen)} Zellen):")
+            for idx, (k_typ, va, vb) in enumerate(zellen, 1):
+                say(f"  Feld {idx}: Typ 0x{k_typ:02X}, A={va} (0x{va:02X}), B={vb} (0x{vb:02X})")
+        elif a.aktion == "codieren":
+            if a.code is None:
+                raise WerkstattError("--code angeben (0..32767)")
+            wsc = int(a.wsc or 0)
+            if not (a.ja or confirm(f"Codierung {a.code:05d} (WSC {wsc:05d}) in Steuergeraet 0x{adr:02X} schreiben?")):
+                say("  Abgebrochen.")
+                return 1
+            neu = s.kwp.recode(a.code, wsc=wsc)
+            ok(f"Codierung {a.code:05d} geschrieben")
+            for line in neu:
+                say("  " + line)
+        elif a.aktion == "anpassen":
+            if a.kanal is None:
+                raise WerkstattError("--kanal angeben (z.B. --kanal 50 fuer WFS3 oder --kanal 60 fuer Drosselklappe)")
+            alt = s.kwp.read_adaptation(a.kanal)
+            say(f"  Anpassung Kanal {a.kanal:02d}: aktueller Wert = {alt} (0x{alt:04X})")
+            if a.wert is not None:
+                val = int(a.wert, 0)
+                getestet = s.kwp.test_adaptation(a.kanal, val)
+                ok(f"Kanal {a.kanal:02d} getestet mit {val} -> bestaetigt: {getestet}")
+                if a.speichern:
+                    if not (a.ja or confirm(f"Wert {val} dauerhaft in Anpassungskanal {a.kanal:02d} speichern?")):
+                        say("  Abgebrochen (nicht gespeichert).")
+                        return 1
+                    gesp = s.kwp.save_adaptation(a.kanal, val, wsc=int(a.wsc or 0))
+                    ok(f"Kanal {a.kanal:02d} gespeichert: {gesp}")
+    g.verlauf(aktion="diagnose", art=a.aktion)
+
+
 def cmd_diag(a):
     import med7diag as d
     from a2ecu import kline
@@ -939,6 +1131,8 @@ def cmd_diag(a):
     p = g.profile
     if a.aktion == "baudsuche":
         return _baudsuche(g, a)
+    if a.aktion in ("messen", "codieren", "anpassen"):
+        return _diag_kwp1281(g, a)
     with kline_verbindung(g, a) as c:
         ok(f"Verbindung: {c.how}")
         k = c.kwp
@@ -1115,6 +1309,21 @@ def cmd_eeprom(a):
             say("  " + line)
         if a.aktion == "zeige":
             return
+        if a.aktion == "virgin":
+            neu, diff = eeprom.mv4_virgin(img)
+            aus = a.aus or os.path.splitext(pfad)[0] + "_virgin.bin"
+            if os.path.abspath(aus) == os.path.abspath(pfad):
+                raise WerkstattError("Ausgabedatei = Eingabedatei - die Quelle wird nie ueberschrieben")
+            if os.path.exists(aus) and not confirm(f"{aus} existiert - ueberschreiben?", a.ja):
+                say("  Abgebrochen.")
+                return 1
+            with open(aus, "wb") as f:
+                f.write(neu)
+            ok(f"4MV-Auslieferungszustand (WFS3-Neuteil, {len(diff)} Byte geaendert) -> {aus}")
+            for line in eeprom.mv4_bericht(neu):
+                say("  " + line)
+            say("  Hinweis: 4MV-95080-EEPROM kann nicht per K-Line beschrieben werden - bitte mit SPI-Programmer schreiben.")
+            return
         raise WerkstattError("4MV-EEPROM: Fahrgestellnummer offline aendern nicht vorgesehen (nur MED7 95040)")
     if len(img) != eeprom.SIZE:
         raise WerkstattError(f"{pfad}: {len(img)} Byte - erwartet {eeprom.SIZE} (MED7 95040) oder {eeprom.MV4_SIZE} (4MV 95080)")
@@ -1125,6 +1334,21 @@ def cmd_eeprom(a):
     t = _fgn_text(img)
     say("  " + (t or "Fahrgestellnummer: an der erwarteten Stelle nicht erkennbar"))
     if a.aktion == "zeige":
+        return
+    if a.aktion == "virgin":
+        neu, diff = eeprom.med7_virgin(img, reset_flash_status=bool(getattr(a, "flash_status_reset", False)))
+        aus = a.aus or os.path.splitext(pfad)[0] + "_virgin.bin"
+        if os.path.abspath(aus) == os.path.abspath(pfad):
+            raise WerkstattError("Ausgabedatei = Eingabedatei - die Quelle wird nie ueberschrieben")
+        if os.path.exists(aus) and not confirm(f"{aus} existiert - ueberschreiben?", a.ja):
+            say("  Abgebrochen.")
+            return 1
+        with open(aus, "wb") as f:
+            f.write(neu)
+        ok(f"MED7.5.11-Auslieferungszustand (WFS3-Neuteil, {len(diff)} Byte geaendert) -> {aus}")
+        for line in eeprom.med7_bericht(neu):
+            say("  " + line)
+        say(f"  Schreiben per Bootmode: a2tool boot eeprom-schreiben GERAET --datei {aus} --port ...")
         return
     if not a.fgn:
         raise WerkstattError("a2tool eeprom fgn DATEI FAHRGESTELLNUMMER")
@@ -1632,11 +1856,19 @@ def build_parser():
     p.set_defaults(fn=cmd_stand)
 
     p = sub.add_parser("obd")
-    p.add_argument("aktion", choices=["lesen", "flashen", "zurueck"])
+    p.add_argument("aktion", choices=["lesen", "flashen", "zurueck", "eeprom-schreiben"])
     p.add_argument("name")
     p.add_argument("stand", nargs="?")
     conn(p)
     p.add_argument("--groesse")
+    p.add_argument("--virgin", action="store_true",
+                   help="4MV eeprom-schreiben: 95080 in WFS3-Auslieferungszustand (Virgin) setzen (ohne Oeffnen)")
+    p.add_argument("--datei", help="4MV eeprom-schreiben: 1024-Byte-95080-EEPROM-Datei ueber K-Line schreiben")
+    p.add_argument("--nur-wiederherstellen", action="store_true",
+                   help="4MV eeprom-schreiben: nur die originalen 8 KB (0x004000-0x005FFF) wiederherstellen")
+    p.add_argument("--phase", choices=["alle", "1", "2"], default="alle",
+                   help="4MV eeprom-schreiben: 1=Helfer flashen, 2=Original-8KB zurueck, alle=komplett")
+    p.add_argument("--ja", action="store_true", help="ohne Rueckfrage (z.B. aus GUI)")
     p.add_argument("--trocken", action="store_true", help="gegen simuliertes Steuergeraet, ohne Hardware")
     p.add_argument("--pruefen", action="store_true",
                    help="nach dem Flashen zuruecklesen und vergleichen (optional; MED7: weiterer Login, "
@@ -1669,13 +1901,21 @@ def build_parser():
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.set_defaults(fn=cmd_obd)
 
-    p = sub.add_parser("diag", help="Identifikation, Fehlerspeicher lesen/loeschen (K-Line)")
-    p.add_argument("aktion", choices=["ident", "fehler", "loeschen", "eeprom", "baudsuche"])
+    p = sub.add_parser("diag", help="Identifikation, Fehlerspeicher, Messwerte, Codierung, Anpassung (K-Line)")
+    p.add_argument("aktion", choices=["ident", "fehler", "loeschen", "eeprom", "baudsuche",
+                                      "messen", "codieren", "anpassen"])
     p.add_argument("--bereich", default="8600:11400:200", help="baudsuche: von:bis:schritt (Baud)")
-    p.add_argument("--adresse", help="baudsuche: K-Line-Adresse (Standard: erste des Profils)")
+    p.add_argument("--adresse", help="K-Line-Adresse (z.B. 0x01 Motor, 0x17 Kombiinstrument)")
+    p.add_argument("--login", help="KWP1281-Login vor Aktion (5-stelliger PIN/Code, z.B. 02994)")
+    p.add_argument("--gruppe", type=int, help="messen: Messwertblock-Nummer (0..255)")
+    p.add_argument("--code", type=int, help="codieren: neue Codierung (0..32767)")
+    p.add_argument("--kanal", type=int, help="anpassen: Anpassungskanal (z.B. 50 WFS3, 60 Drosselklappe)")
+    p.add_argument("--wert", help="anpassen: neuer Wert zum Testen/Speichern (z.B. Tacho-PIN)")
+    p.add_argument("--speichern", action="store_true", help="anpassen: getesteten Wert dauerhaft speichern")
+    p.add_argument("--wsc", type=int, default=0, help="Werkstattcode (Standard 0)")
     p.add_argument("name")
     conn(p)
-    p.add_argument("--ja", action="store_true", help="loeschen ohne Rueckfrage")
+    p.add_argument("--ja", action="store_true", help="ohne Rueckfrage ausfuehren")
     p.add_argument("--ohne-schatten", action="store_true",
                    help="eeprom: zurueckgehaltene Seiten NICHT aus dem RAM-Schatten ergaenzen")
     p.set_defaults(fn=cmd_diag)
@@ -1723,11 +1963,13 @@ def build_parser():
     p.add_argument("--pruefsumme-korrigieren", action="store_true")
     p.set_defaults(fn=cmd_sgo)
 
-    p = sub.add_parser("eeprom", help="EEPROM-Datei (MED7) anzeigen oder Fahrgestellnummer eintragen - offline")
-    p.add_argument("aktion", choices=["zeige", "fgn"])
+    p = sub.add_parser("eeprom", help="EEPROM-Datei (MED7/4MV) anzeigen, FGN aendern oder Auslieferungszustand (Virgin) erzeugen")
+    p.add_argument("aktion", choices=["zeige", "fgn", "virgin"])
     p.add_argument("datei")
     p.add_argument("fgn", nargs="?", help="fgn: neue Fahrgestellnummer (17 Zeichen)")
-    p.add_argument("--aus", help="fgn: Ausgabedatei (Standard: DATEI_fgn_<FGN>.bin, die Quelle bleibt)")
+    p.add_argument("--aus", help="Ausgabedatei (die Quelle bleibt unveraendert)")
+    p.add_argument("--flash-status-reset", action="store_true",
+                   help="virgin (MED7): Flash-Status Seite 30/31 ebenfalls auf 00/00/00 zuruecksetzen")
     p.add_argument("--ja", action="store_true")
     p.set_defaults(fn=cmd_eeprom)
 
