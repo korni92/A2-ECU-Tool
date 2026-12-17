@@ -1,2 +1,1 @@
-"""a2ecu - Flash- und Versuchsstand-Werkzeug fuer die A2-Motorsteuergeraete."""
-__version__ = "0.1.2"
+__version__ = "0.2.0-dev"

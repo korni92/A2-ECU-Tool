@@ -241,6 +241,16 @@ class VagFlasher:
         if soll in r:
             self.status(f"  Bootloader: {soll.decode()}")
             return
+        # Bei Einstieg ueber 10 85 aus der Anwendung liefert 1A 9B die Kalibrier-Ident und 1A D0 den Bootloader
+        try:
+            r2 = self.req([0x1A, 0xD0], timeout=2.0, what="bootloader_ident_d0")
+            if soll in r2:
+                self.log("info", what="bootloader_d0", ident=bytes(r2[2:]).decode("latin-1", "replace"))
+                self.status(f"  Bootloader: {soll.decode()}")
+                return
+            r = r2 if (soll.split(b" r")[0] in r2) else r
+        except Exception:
+            pass
         familie = soll.split(b" r")[0]
         if familie in r:
             raise FlashAbort(f"Bootloader-Version unbekannt ({txt.strip()!r}, geprueft ist {soll.decode()!r}) - "
@@ -295,15 +305,19 @@ class VagFlasher:
             raise FlashAbort(f"Loeschen: Antwort {r.hex(' ')}")
         self.poll([0x33, 0xC4], "erase-ergebnis", [0x73, 0xC4])
 
-    def download(self, addr, fmt, size, stream, progress=None):
+    def request_download(self, addr, fmt, size):
         self.check_range(addr, addr + size - 1)
-        self.status(f"Download 0x{addr:06X}, Format 0x{fmt:02X}, {size} Byte ({len(stream)} Byte Strom) ...")
+        self.status(f"RequestDownload 0x{addr:06X}, Format 0x{fmt:02X}, {size} Byte ...")
         r = self.req([0x34, *a3(addr), fmt, *a3(size)], timeout=5.0, what="requestdownload")
         if r[:1] != b"\x74":
             raise FlashAbort(f"RequestDownload: Antwort {r.hex(' ')}")
         maxlen = r[1] if len(r) > 1 else 0
         chunk = min(self.p.transfer_chunk, maxlen - 1) if maxlen else self.p.transfer_chunk
         self.log("info", what="blocklaenge", max=maxlen, chunk=chunk)
+        return chunk
+
+    def transfer(self, stream, chunk, progress=None):
+        self.status(f"Uebertrage {len(stream)} Byte (Bloecke zu {chunk} Byte) ...")
         off = 0
         while off < len(stream):
             part = stream[off:off + chunk]
@@ -318,6 +332,12 @@ class VagFlasher:
         if r[:1] != b"\x77":
             raise FlashAbort(f"TransferExit: Antwort {r.hex(' ')}")
         self.writes += 1
+
+    def download(self, addr, fmt, size, stream, progress=None):
+        self.check_range(addr, addr + size - 1)
+        self.status(f"Download 0x{addr:06X}, Format 0x{fmt:02X}, {size} Byte ({len(stream)} Byte Strom) ...")
+        chunk = self.request_download(addr, fmt, size)
+        self.transfer(stream, chunk, progress)
 
     # ---- Ergebnis-Zaehler wie im MED7-Bootloader ([1BB5], Code 0xA4B8/0xA544):
     # jede erfolgreiche 33-C5-Abfrage zaehlt hoch, die dritte schliesst ab (ROMSYS-Pruefung, EEPROM),
@@ -510,10 +530,20 @@ class VagFlasher:
         for b in sgo.blocks:
             if blocks is not None and b.start not in blocks:
                 continue
-            self._next()
-            self.erase(b.erase[0], b.erase[1], fingerprint)
-            self._next()
-            self.download(b.start, b.fmt, b.size, b.stream, None if self.plan else progress)
+            if self.p.key == "4mv":
+                # Boot4MV r06 (Code 0x0ED2 -> 0x2F50): 33 C4 kopiert 0x82(a1) (= Adresse aus 0x34)
+                # in den Flash-Schreibzeiger 0x0E8938 und setzt Zustand 0x80(a1) = 8 fuer 0x36!
+                # Deshalb MUSS 0x34 RequestDownload bei 4MV VOR 31 C4 / 33 C4 gesendet werden.
+                self._next()
+                chunk = self.request_download(b.start, b.fmt, b.size)
+                self.erase(b.erase[0], b.erase[1], fingerprint)
+                self._next()
+                self.transfer(b.stream, chunk, None if self.plan else progress)
+            else:
+                self._next()
+                self.erase(b.erase[0], b.erase[1], fingerprint)
+                self._next()
+                self.download(b.start, b.fmt, b.size, b.stream, None if self.plan else progress)
             self._next()
             self.check(b.check[0], b.check[1], b.checksum)
         self.finish()

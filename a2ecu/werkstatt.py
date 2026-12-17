@@ -445,7 +445,7 @@ class Geraet:
             tmpl, v = self.sgo_vorlage_sgo()
         p = self.profile
         prot_hit = [b for b in tmpl.blocks if not (b.erase[1] < p.protected[0] or b.erase[0] > p.protected[1])]
-        layout_belegt = bool(p.sgo_layout) and p.obd_write and p.obd_flash.startswith("belegt")
+        layout_belegt = bool(p.sgo_layout) and (p.obd_write or getattr(p.caps, "sgo_builtin", False)) and p.obd_flash.startswith("belegt")
         eingebaut = v is self.EINGEBAUT
         if layout is not None or prot_hit or eingebaut or profiles.guess_from_sgo(tmpl) != p.key:
             if not (experimentell_ok or layout_belegt):
