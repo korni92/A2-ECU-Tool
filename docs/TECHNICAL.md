@@ -215,12 +215,27 @@ answers `7F 27 37` (requiredTimeDelayNotExpired) and restarts it**. When it runs
 mark. The tool therefore reads `1A 9C` in the bootloader first (6th byte, bit 2 = lock running), keeps the
 session with `3E` and only sends `27 01` when the lock is over. It also compares the bootloader ident (`1A 9B`)
 with `MARELLI Boot4MV r06` – the version the SA2 was checked against – and stops before the login otherwise.
-**Status bit 1 triggers the lock:** on `27 01` the bootloader first looks at a status byte the application
-hands over (RAM 0xE8068, also the 6th byte of `1A 9C`). With **bit 1 set it gives no seed** – it sets the lock
-and the mark and answers `7F 27 37`. Seen on a Polo 036906034GM 5159 on the bench (December 2026): `1A 9C` before
-the attempt `00 FF FF 02`, after it `00 FF FF 06`. In the A2 car the byte was `01`. What bit 1 means is not known
-yet (programming condition from the application; possibly immobilizer or engine state). The tool reads the byte
+**Status bit 1 triggers the lock (immobilizer):** on `27 01` the bootloader first looks at a status byte the
+application hands over (RAM 0xE8068, also the 6th byte of `1A 9C`). With **bit 1 set it gives no seed** – it sets
+the lock and the mark and answers `7F 27 37`. Seen on a Polo 036906034GM 5159 on the bench (December 2026): `1A 9C`
+before the attempt `00 FF FF 02`, after it `00 FF FF 06`. In the A2 car the byte was `01`. From the disassembled
+application (`0x044CC6`), bit 1 is set when Immo3 is adapted (`EEPROM 0x093 == 3`) and the instrument cluster has
+not authenticated (`a5[0x135C] == 2` and `a5[0x13A6] == 0`), or when `EEPROM 0x093 == 4`. The tool reads the byte
 before `10 85` and again before `27 01` and stops if bit 1 is set.
+
+**Bench bootloader direct entry (`--direkt`, `Boot4MV r06` `0x003AAA`):** right after power-on/reset (before
+jumping to `0x004000`), the bootloader watches the K-Line for a LOW pulse, measures its width with CTM4 MCSM2
+(`f_sys / 32`, divided by 8 -> `SCCR0`, so sending `0x80` = 8 bit-times LOW sets the exact baud rate), sends `0x55`
+and waits for `0x4A 0x56` (`"JV"`). On match it stays directly in the bootloader loop (`0x0034F6`) with
+`RAM[0xE8068] = 0x00` (bit 1 = 0, no immobilizer check) and accepts ISO 14230 Fast Init (`81` -> `C1 6B 8F`).
+
+**4MV EEPROM (95080) over OBD (`0x2C` + `0x21`):** at startup (`0x03D37E`, `0x02832C/D2/76`) the application
+mirrors active EEPROM blocks `0x000–0x395` into RAM `0x0E446C–0x0E4801`, including the 72-byte Immo3 block
+`0x096–0x0DD` (RAM `0x0E4502–0x0E4549`: 3 redundant copies of the secret key and 16-bit big-endian PIN/SKC at
+`0x0A0/0x0AC/0x0B8`, 14-byte Immo-ID at `0x0BA`, 17-byte VIN at `0x0C8`, checksum `0x55AA - sum` at `0x0DC`).
+While KWP1281 (`0x006150`) blocks this Immo3 range, KWP2000 `0x2C 80 03` + `0x21 80` (`0x044D04`/`0x044EA8`) allows
+reading all of `0x0E4000–0x0E78A5` without login or immobilizer authorization. Writing EEPROM over OBD is not
+supported for the Immo3 area (no `0x3D` in KWP2000).
 
 Open: which header the bootloader expects after `10 85` (the tool follows the key bytes after the reconnect),
 and how long a timer tick is.

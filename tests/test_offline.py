@@ -936,6 +936,38 @@ class TestLoginSperre4mv(unittest.TestCase):
             f.login(b"")
         self.assertNotIn(b"\x27\x01", gesendet)
 
+    def test_abbruch_bei_verbindungsverlust(self):
+        import types
+        import med7diag as d
+        from a2ecu import flash, profiles
+        uhr = [0.0]
+        alt = flash.time
+        flash.time = types.SimpleNamespace(sleep=lambda s: uhr.__setitem__(0, uhr[0] + s), time=alt.time,
+                                           monotonic=lambda: uhr[0])
+        self.addCleanup(setattr, flash, "time", alt)
+        meldungen = []
+
+        class K:
+            simulated = False
+            n = 0
+
+            def request(self, data, timeout=1.0):
+                data = bytes(data)
+                if data[:2] == b"\x1a\x9c":
+                    return bytes([0x5A, 0x9C, 0, 0xFF, 0xFF, 0x04])
+                if data[:1] == b"\x3e":
+                    self.n += 1
+                    if self.n <= 2:
+                        return b"\x7e"
+                    raise d.NoResponse("Keine Antwort auf 0x3E")
+                raise AssertionError(data)
+
+        f = flash.VagFlasher(K(), profiles.PROFILES["4mv"], status=meldungen.append)
+        with self.assertRaises(flash.FlashAbort) as ctx:
+            f.sperre_abwarten()
+        self.assertIn("Bootloader verlassen", str(ctx.exception))
+        self.assertLess(uhr[0], 5.0)                         # bricht sofort ab, wartet nicht 40 min
+
 
 def types_ns(**kw):
     import types
@@ -1054,3 +1086,155 @@ class TestKwp2000Adresskopf(unittest.TestCase):
             self.assertFalse(c._kwp_mit_kopf((0xEF, 0x8F)).addressed)  # MED7 unveraendert
         finally:
             kline.Kwp.request = alt
+
+
+class Test4MVErweiterung(unittest.TestCase):
+    """4MV-EEPROM (95080, 2C/21), eingebaute 4MV-SGO-Vorlage, SGO-BIN-Uebernahme und Tisch-Bootloader (JV)."""
+
+    def _beispiel_eeprom(self, pin=1234, fgn=b"WAUZZZ8Z03N012345", immo_id=b"AUZ7Z0B1234567", status=3, sperre=0):
+        import struct
+        from a2ecu import eeprom
+        ee = bytearray(b"\xff" * eeprom.MV4_SIZE)
+        # Bootloader-Bereich 0x050..0x05F
+        ee[0x050:0x056] = b"A2ECU\x01"
+        struct.pack_into(">H", ee, 0x056, eeprom.mv4_checksum(ee[0x050:0x056]))
+        ee[0x05A] = sperre
+        ee[0x05B] = 0x00
+        ee[0x05C] = 2
+        ee[0x05D] = 1
+        ee[0x05E:0x060] = b"\x0a\xf5"
+        # WFS3-Status 0x092..0x095
+        ee[0x092] = 0x00
+        ee[0x093] = status
+        struct.pack_into(">H", ee, 0x094, eeprom.mv4_checksum(ee[0x092:0x094]))
+        # WFS3-Block 0x096..0x0DD (3 Kopien mit PIN + Immo-ID + FGN + Pruefsumme)
+        ee[0x096:0x0DC] = b"\x00" * (0x0DC - 0x096)
+        for o in eeprom.MV4_PIN_OFFSETS:
+            struct.pack_into(">H", ee, o, pin)
+        ee[0x0BA:0x0C8] = immo_id
+        ee[0x0C8:0x0D9] = fgn
+        struct.pack_into(">H", ee, 0x0DC, eeprom.mv4_checksum(ee[0x096:0x0DC]))
+        return bytes(ee)
+
+    def test_mv4_eeprom_pruefsumme_und_auswertung(self):
+        from a2ecu import eeprom
+        # Gegen den originalen Virgin-WFS3-Block aus dem 4MV-ROM (0x054E5E) geprueft: Summe 0x77D5
+        virgin = (bytes.fromhex("00000000000000000000ffff00000000000000000000ffff00000000000000000000ffff")
+                  + b"X" * 34)
+        self.assertEqual(eeprom.mv4_checksum(virgin), 0x77D5)
+        ee = self._beispiel_eeprom(pin=1234, sperre=0x55)
+        info = eeprom.mv4_auswerten(ee)
+        self.assertEqual(info["wfs_status"], 3)
+        self.assertTrue(info["wfs_status_cs_ok"])
+        self.assertTrue(info["wfs_block_cs_ok"])
+        self.assertEqual(info["pin"], 1234)
+        self.assertEqual(info["pin_text"], "01234")
+        self.assertTrue(info["pin_kopien_gleich"])
+        self.assertEqual(info["fgn"], "WAUZZZ8Z03N012345")
+        self.assertEqual(info["immo_id"], "AUZ7Z0B1234567")
+        self.assertTrue(info["sperrmarke"])
+        self.assertTrue(info["app_gueltig"])
+        bericht = "\n".join(eeprom.mv4_bericht(ee))
+        self.assertIn("01234", bericht)
+        self.assertIn("WAUZZZ8Z03N012345", bericht)
+        self.assertIn("Sperrmarke 0x55", bericht)
+
+    def test_mv4_eeprom_lesen_per_2c_21(self):
+        from a2ecu import eeprom, kline
+        ee = self._beispiel_eeprom(pin=4321)
+        ecu = sim.Sim4MV(bytearray(0x80000), eeprom=ee)
+        gelesen, n = kline.read_eeprom_4mv(ecu, status=None)
+        self.assertEqual(n, eeprom.MV4_MIRROR_LEN)
+        self.assertEqual(len(gelesen), eeprom.MV4_SIZE)
+        self.assertEqual(gelesen[:eeprom.MV4_MIRROR_LEN], ee[:eeprom.MV4_MIRROR_LEN])
+        self.assertEqual(gelesen[eeprom.MV4_MIRROR_LEN:], b"\xff" * (eeprom.MV4_SIZE - eeprom.MV4_MIRROR_LEN))
+        self.assertEqual(eeprom.mv4_auswerten(gelesen)["pin_text"], "04321")
+
+    def test_mv4_eingebaute_sgo_und_sgo_bin_uebernahme(self):
+        rng = random.Random(42)
+        spender = bytearray(rng.getrandbits(8) for _ in range(0x80000))
+        spender[0x3F6A:0x3F6A + 19] = b"MARELLI Boot4MV r06"
+        checksums.mv4_fix(spender)
+        # Ziel-BIN aus SGO (Bootbereich 0x0000..0x3FFF = FF, Programm/Daten = A2)
+        a2_sgo_bin = bytearray(b"\xff" * 0x4000) + bytearray(rng.getrandbits(8) for _ in range(0x7C000))
+        a2_sgo_bin[0x55641:0x55641 + 35] = b"036906034CA  MARELLI 4MV       5949"
+        checksums.mv4_fix(a2_sgo_bin)
+        with tempfile.TemporaryDirectory() as root:
+            g = werkstatt.Geraet.anlegen(root, "spender4mv", "4mv")
+            (o,) = g.importieren(_bin(root, "spender.bin", bytes(spender)), "flash")
+            s = g.stand_neu("a2_5949", o["id"], datei=_bin(root, "a2.bin", bytes(a2_sgo_bin)))
+            self.assertTrue(s["pruefsumme"]["ok"])
+            self.assertEqual(s["bootbereich_abweichend"], 0)
+            self.assertTrue(s["aenderungen"][0].get("bootbereich_beibehalten"))
+            # SGO ohne importierte Vorlage bauen (eingebaute 4MV-Vorlage)
+            _, built = g.stand_sgo(s)
+            self.assertEqual(built.name, "036906034CA_5949.sgm")
+            self.assertEqual(built.version, "5949")
+            self.assertEqual(len(built.blocks), 1)
+            self.assertEqual((built.blocks[0].start, built.blocks[0].end), (0x004000, 0x07FFFF))
+            # Trockenlauf gegen Sim4MV
+            ecu = sim.Sim4MV(bytearray(spender))
+            f = flash.VagFlasher(ecu, profiles.get("4mv"), status=lambda m: None)
+            f.flash_sgo(built)
+            self.assertEqual(bytes(ecu.mem[:0x4000]), bytes(spender[:0x4000]))
+            self.assertEqual(bytes(ecu.mem[0x4000:]), bytes(a2_sgo_bin[0x4000:]))
+
+    def test_mv4_boot4mv_direkt_handshake(self):
+        from a2ecu import kline
+
+        class FakeSer:
+            def __init__(self):
+                self.tx = bytearray()
+                self.rx = bytearray()
+                self.break_condition = False
+                self._sync_sent = False
+
+            def write(self, data):
+                b = bytes(data)
+                self.tx += b
+                self.rx += b                         # K-Line-Echo
+                if b == b"\x80" and not self._sync_sent:
+                    self._sync_sent = True
+                    self.rx += b"\x55"               # Boot4MV 0x3AAA Sync
+                elif len(b) >= 5 and b[0] == 0x81 and b[3] == 0x81:
+                    resp = bytes([0x83, 0xF1, 0x10, 0xC1, 0x6B, 0x8F])
+                    self.rx += resp + bytes([sum(resp) & 0xFF])
+
+            def flush(self):
+                pass
+
+        class FakeLink:
+            baud_aktuell = 10400
+
+            def __init__(self):
+                self.ser = FakeSer()
+
+            def set_baud(self, b):
+                self.baud_aktuell = b
+
+            def flush_input(self):
+                self.ser.rx.clear()
+
+            def write(self, data):
+                self.ser.write(data)
+                # med7diag.KLine.write liest das eigene Echo weg
+                del self.ser.rx[:len(data)]
+
+            def read(self, n, timeout):
+                out = bytes(self.ser.rx[:n])
+                del self.ser.rx[:len(out)]
+                return out
+
+            def read_byte(self, timeout):
+                b = self.read(1, timeout)
+                return b[0] if b else None
+
+        link = FakeLink()
+        try:
+            kwp, how = kline.boot4mv_direkt(link, lambda *a: None, baud=10400, timeout=2.0, status=lambda s: None)
+            self.assertIn(b"JV", bytes(link.ser.tx))
+            self.assertTrue(kwp.addressed)
+            self.assertEqual(kwp.target, 0x10)
+            self.assertIn("6B 8F", how)
+        finally:
+            kline.LETZTE_KEYS.pop("kb", None)

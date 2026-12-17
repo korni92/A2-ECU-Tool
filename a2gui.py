@@ -75,7 +75,8 @@ def ask_save(**kw):
     return filedialog.asksaveasfilename(**kw)
 
 
-_label_configure = ttk.Label.configure
+_label_configure = getattr(ttk.Label, "_a2_orig_configure", ttk.Label.configure)
+ttk.Label._a2_orig_configure = _label_configure
 
 
 def _label_cfg(self, cnf=None, **kw):
@@ -783,7 +784,7 @@ class App(tk.Tk):
         self.b_dtc = zeile(dg, 1, "Fehlerspeicher lesen", lambda: self.diag("fehler"), "")
         self.b_clr = zeile(dg, 2, "Fehlerspeicher loeschen ...", self.diag_clear, "zeigt vorher und nachher")
         self.b_eep = zeile(dg, 3, "EEPROM lesen (OBD)", lambda: self.diag("eeprom"),
-                           "MED7: Spiegel 0x600000, verweigerte Seiten aus der RAM-Kopie; vollstaendig nur im Bootmode")
+                           "MED7: Spiegel 0x600000; 4MV: 95080-RAM-Spiegel 0x0E446C (0x000-0x395 inkl. WFS3/PIN, ohne Login)")
         self.b_baud = zeile(dg, 4, "Baudrate suchen (K-Line, roh)", lambda: self.diag("baudsuche"),
                             "findet die K-Line-Baudrate des Steuergeraets (z.B. 4MV), ca. 1 min")
 
@@ -794,11 +795,15 @@ class App(tk.Tk):
         ob = ttk.LabelFrame(row, text="Ueber OBD (Bootloader-Login)", padding=8)
         ob.pack(side="left", fill="both", expand=True)
         self.b_read = zeile(ob, 0, "Flash lesen", self.obd_read,
-                            "MED7: Login setzt EEPROM 0x1E8 Bit 7 und zaehlt 0x1E9 hoch", width=18)
+                            "MED7: Login setzt EEPROM 0x1E8 Bit 7 und zaehlt 0x1E9 hoch; 4MV: 512 KB (am Tisch mit Direkteinstieg)", width=18)
         self.erzw = tk.BooleanVar(value=False)      # MED7: nach dem Lesen abschliessen (Bit 7 weg, 0x1EA +1)
         self.c_erzw = ttk.Checkbutton(ob, text="danach abschliessen: Bit 7 loeschen (Programmierungen +1)",
                                       variable=self.erzw)
         self.c_erzw.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.direkt = tk.BooleanVar(value=False)    # 4MV: Boot4MV-Direkteinstieg beim Einschalten (ohne WFS)
+        self.c_direkt = ttk.Checkbutton(ob, text="4MV Tisch-Bootloader: beim Einschalten direkt einsteigen (ohne WFS)",
+                                        variable=self.direkt)
+        self.c_direkt.grid(row=2, column=0, columnspan=2, sticky="w", pady=(2, 0))
         bm = ttk.LabelFrame(row, text="Im Bootmode (ME7BootTool)", padding=8)
         bm.pack(side="left", fill="both", expand=True, padx=(8, 0))
         self.b_bread = zeile(bm, 0, "Flash lesen", self.boot_read, "kompletter Flash inkl. Bootbereich", width=18)
@@ -815,11 +820,13 @@ class App(tk.Tk):
         obb = ttk.Frame(of)
         obb.pack(side="left", fill="y", padx=(6, 0))
         self.b_import = ttk.Button(obb, text="Importieren ...", command=self.do_import)
+        self.b_oshow = ttk.Button(obb, text="Anzeigen", command=self.show_original)
         self.b_oexport = ttk.Button(obb, text="Exportieren ...", command=lambda: self.exportieren("o"))
         self.b_oweg = ttk.Button(obb, text="Entfernen ...", command=lambda: self.entfernen("o"))
-        for b in (self.b_import, self.b_oexport, self.b_oweg):
+        for b in (self.b_import, self.b_oshow, self.b_oexport, self.b_oweg):
             b.pack(fill="x", pady=1)
         self.orig.bind("<<TreeviewSelect>>", lambda e: self.update_buttons())
+        self.orig.bind("<Double-1>", lambda e: self.show_original() if len(self.orig_selected()) == 1 else None)
 
         # ---- Reiter 3: Staende und Flashen
         t = tab("Staende & Flashen (OBD)")
@@ -865,6 +872,9 @@ class App(tk.Tk):
         self.b_back = ttk.Button(fl, text="Original zurueck ...", command=self.obd_back)
         self.b_sgofile.grid(row=2, column=0, sticky="w", pady=(6, 0))
         self.b_back.grid(row=2, column=1, sticky="w", padx=4, pady=(6, 0))
+        self.c_direkt_fl = ttk.Checkbutton(fl, text="4MV Tisch-Bootloader: beim Einschalten direkt einsteigen (ohne WFS)",
+                                           variable=self.direkt)
+        self.c_direkt_fl.grid(row=2, column=2, columnspan=3, sticky="w", padx=(16, 0), pady=(6, 0))
 
         # ---- Reiter 4: Experte
         t = tab("Experte")
@@ -1110,6 +1120,7 @@ class App(tk.Tk):
         reasons = []
         st(self.b_import, g, None)
         osel = self.orig_selected() if g else []
+        st(self.b_oshow, len(osel) == 1, None)
         st(self.b_oexport, len(osel) == 1, None)
         st(self.b_oweg, len(osel) == 1 and not busy, None)
         st(self.b_sexport, len(sel) == 1, None)
@@ -1145,8 +1156,10 @@ class App(tk.Tk):
         st(self.b_bewrite, boot_ok and bool(p.boot_eeprom_cs), None)
         for b in (self.b_ident, self.b_dtc, self.b_clr, self.b_baud):
             st(b, g and hw, None)
-        st(self.b_eep, g and hw and p.key in ("med7", "me7"), None)
+        st(self.b_eep, g and hw and p.key in ("med7", "me7", "4mv"), None)
         st(self.c_erzw, bool(g and p.abschluss_c5), None)
+        st(self.c_direkt, bool(g and p.key == "4mv"), None)
+        st(self.c_direkt_fl, bool(g and p.key == "4mv"), None)
         st(self.b_binobd, bool(g and p.ident_bereich and p.obd_write and rw_ok), None)
         st(self.b_bwrite, boot_ok and len(sel) == 1 and rw_ok, None)
         st(self.b_bfile, boot_ok and rw_ok, None)
@@ -1362,8 +1375,28 @@ class App(tk.Tk):
     def show_stand(self):
         self.run(["stand", "zeige", self.g.name, self.selected()[0]["id"]])
 
+    def show_original(self):
+        osel = self.orig_selected()
+        if len(osel) != 1:
+            return
+        o = osel[0]
+        pfad = os.path.join(self.g.root, "original", o["datei"])
+        if o["art"] == "eeprom":
+            self.run(["eeprom", "zeige", pfad])
+        elif o["art"] in ("sgo", "sgo_fremd"):
+            self.run(["sgo", "info", pfad])
+        else:
+            self.run(["pruefsumme", "pruefen", pfad, "--profil", self.g.profile.key])
+
+    def _direkt_args(self):
+        return ["--direkt"] if (self.g and self.g.profile.key == "4mv" and self.direkt.get()) else []
+
     def obd_read(self):
-        txt = ("Zuendung an, Motor aus.\nGelesen wird ueber den Bootloader (Programmier-Session, Login). "
+        direkt = bool(self._direkt_args())
+        txt = ("4MV Tisch-Bootloader (--direkt): Steuergeraet erst AUS lassen, nach Klick auf Ja innerhalb von "
+               "15 s einschalten (12 V / Zuendung an).\nGelesen wird direkt ueber Boot4MV r06 ohne WFS."
+               if direkt else
+               "Zuendung an, Motor aus.\nGelesen wird ueber den Bootloader (Programmier-Session, Login). "
                "Danach Zuendung aus/an.")
         erzw = bool(self.g.profile.abschluss_c5 and self.erzw.get())
         if self.g.profile.abschluss_c5:
@@ -1372,7 +1405,8 @@ class App(tk.Tk):
                        if erzw else "Bit 7 bleibt bis zur naechsten Programmierung ('Lesen: Bit 7 loeschen' "
                                     "schliesst danach ab)."))
         if mb.askyesno("Flash lesen", txt + "\n\nStarten?", parent=self):
-            self.run(["obd", "lesen", self.g.name] + (["--abschluss-erzwingen"] if erzw else []) + self.conn_args())
+            self.run(["obd", "lesen", self.g.name] + (["--abschluss-erzwingen"] if erzw else [])
+                     + self._direkt_args() + self.conn_args())
 
     # Pruefsummen / Bootbereich: Rueckfragen im Fenster, a2tool bekommt dann die Flags
     def write_gates(self, img):
@@ -1428,14 +1462,16 @@ class App(tk.Tk):
             return
         text = (f"Steuergeraet {self.g.name} ({self.g.profile.title})\nStand {s['id']} '{s['name']}', "
                 f"SHA {s['sha256'][:16]}\nSGO: {s['sgo']['art']}\n\nDer Programmbereich wird geloescht und neu "
-                "beschrieben. Zuendung an, Motor aus, Ladegeraet an der Batterie.")
+                + ("beschrieben.\n4MV Tisch-Bootloader (--direkt): Steuergeraet erst AUS lassen, nach Bestaetigung "
+                   "innerhalb von 15 s einschalten (12 V an)."
+                   if self._direkt_args() else "beschrieben. Zuendung an, Motor aus, Ladegeraet an der Batterie."))
         gates = self.write_gates(self.g.stand_image(s))
         if gates is None:
             return
         if ConfirmWordDialog(self, "Stand flashen", text, "FLASHEN").run():
             if self.pruefen.get():
                 args.append("--pruefen")
-            self.run(args + gates + self.conn_args(), stdin_text="FLASHEN\n")
+            self.run(args + gates + self._direkt_args() + self.conn_args(), stdin_text="FLASHEN\n")
 
     def obd_bin(self):
         r = BinObdDialog(self, self.g).run()
@@ -1512,7 +1548,7 @@ class App(tk.Tk):
         if ConfirmWordDialog(self, "SGO-Datei flashen", text, "FLASHEN").run():
             if self.pruefen.get():
                 args.append("--pruefen")
-            self.run(args + gates + self.conn_args(), stdin_text="FLASHEN\n")
+            self.run(args + gates + self._direkt_args() + self.conn_args(), stdin_text="FLASHEN\n")
 
     def obd_back(self):
         args = ["obd", "zurueck", self.g.name, "--modus", self.modus.get()]
@@ -1520,7 +1556,7 @@ class App(tk.Tk):
             args.append("--experimentell")
         if ConfirmWordDialog(self, "Original zurueckspielen",
                              f"Das Original von {self.g.name} wird per OBD zurueckgespielt.", "FLASHEN").run():
-            self.run(args + self.conn_args(), stdin_text="FLASHEN\n")
+            self.run(args + self._direkt_args() + self.conn_args(), stdin_text="FLASHEN\n")
 
     def boot_read(self):
         if mb.askyesno("Bootmode", BOOT_HINWEIS + "\n\nBootmode aktiv?", parent=self):

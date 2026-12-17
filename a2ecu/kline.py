@@ -302,10 +302,12 @@ class Kwp(diag.KWP2000):
 class Connection:
     """Kontextmanager: offene K-Line + KWP2000-Sitzung.
     bauds: Baudraten, die nacheinander versucht werden (die erste, die klappt, kommt nach vorn);
-    merken(baud) wird nach erfolgreicher Verbindung aufgerufen."""
+    merken(baud) wird nach erfolgreicher Verbindung aufgerufen.
+    direkt_4mv: Boot4MV-Direkteinstieg beim Einschalten (0x80 -> 0x55 -> 'JV' -> Fast-Init 0x81),
+    bleibt ohne Anwendung/WFS direkt im Bootloader (RAM 0xE8068 = 0x00, Bit 1 = 0)."""
 
     def __init__(self, port, addresses=(0x11, 0x01), addressed=False, verbose=False, status=print, p3=None,
-                 bauds=(10400,), merken=None, ziele=(0x01, 0x10)):
+                 bauds=(10400,), merken=None, ziele=(0x01, 0x10), direkt_4mv=False):
         self.port, self.addresses, self.addressed = port, addresses, addressed
         self.ziele = list(ziele)     # Zieladressen fuer den Adresskopf, falls das Steuergeraet ihn verlangt
         self.ziel = None
@@ -314,6 +316,7 @@ class Connection:
         self.status = status
         self.bauds = list(bauds) or [10400]
         self.merken = merken
+        self.direkt_4mv = direkt_4mv
         self.baud = None
         self.texts = []
         self.link = None
@@ -324,8 +327,22 @@ class Connection:
         self.link = make_link(self.port, self.trace)
         if self.link.hint:
             self.status(self.link.hint)
-        self.reconnect()
+        if self.direkt_4mv:
+            self._connect_direkt_4mv()
+        else:
+            self.reconnect()
         return self
+
+    def _connect_direkt_4mv(self):
+        # 10400 Baud fuer 0x80/0x55/'JV' (0,77 ms LOW -> K-Line-Flankenzeit ~25-30 us macht < 4%,
+        # genug Abstand vor dem naechsten 0x80; explizites --kline-baud wird uebernommen). Fast-Init: 10400 Baud.
+        baud = self.bauds[0] if (len(self.bauds) == 1 and isinstance(self.bauds[0], int)) else 10400
+        self.kwp, self.how = boot4mv_direkt(self.link, self.trace, baud=baud, status=self.status)
+        if self.p3 is not None:
+            self.kwp.P3_MIN = self.p3
+        self.baud = self.link.baud_aktuell
+        self.ziel = self.kwp.target
+        self.bauds = [self.baud]
 
     def reconnect(self):
         fehler = None
@@ -336,6 +353,7 @@ class Connection:
             if len(self.bauds) > 1:
                 self.status(f"  Baudrate {'/'.join(map(str, folge))} ...")
             try:
+                LETZTE_KEYS.pop("kb", None)
                 kwp, texts, how = diag.connect(self.link, list(self.addresses), self.trace,
                                                status=lambda s: self.status("  " + s))
             except diag.LinkError as e:
@@ -414,3 +432,184 @@ class ReconnectingKwp:
             self.conn.reconnect()
             self.reconnected = True
             return self.conn.kwp.request(data, timeout=timeout)
+
+
+# --------------------------------------------------------------------------- 4MV: EEPROM (2C/21) & Bootloader-Direkteinstieg
+
+def read_eeprom_4mv(kwp, status=print, progress=None, chunk=48):
+    """Liest den aktiven 95080-EEPROM-Spiegel der 4MV aus dem RAM (0x0E446C..0x0E4801 = EEPROM 0x000..0x395)
+    ueber KWP2000 0x2C (DynamicallyDefineLocalIdentifier) + 0x21 (ReadDataByLocalIdentifier), ohne Login
+    und ohne WFS-Freigabe. Gibt (1024-Byte-Abbild, gelesene_bytes) zurueck; 0x396..0x3FF (ungenutzt) = 0xFF."""
+    from . import eeprom as eemod
+    base = eemod.MV4_RAM_BASE
+    total = eemod.MV4_MIRROR_LEN
+    try:
+        kwp.request([0x2C, 0x80, 0x04], timeout=2.0)      # dynamische LID 0x80 leeren
+    except Exception:
+        pass
+    out = bytearray(b"\xff" * eemod.MV4_SIZE)
+    off = 0
+    while off < total:
+        n = min(chunk, total - off)
+        addr = base + off
+        r = kwp.request([0x2C, 0x80, 0x03, 0x00, n, (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF],
+                        timeout=2.0)
+        if not r or r[:2] != b"\x6c\x80":
+            raise diag.LinkError(f"4MV-EEPROM 0x2C bei 0x{addr:06X}: unerwartete Antwort {diag.hexs(r or b'')}")
+        r = kwp.request([0x21, 0x80], timeout=2.0)
+        if not r or r[:2] != b"\x61\x80" or len(r) < 2 + n:
+            raise diag.LinkError(f"4MV-EEPROM 0x21 bei 0x{addr:06X}: unerwartete Antwort {diag.hexs(r or b'')}")
+        out[off:off + n] = r[2:2 + n]
+        off += n
+        if progress:
+            progress(off, total)
+    try:
+        kwp.request([0x2C, 0x80, 0x04], timeout=1.0)      # sauber aufraeumen
+    except Exception:
+        pass
+    if status:
+        status(f"  4MV-EEPROM-Spiegel 0x{base:06X}-0x{base + total - 1:06X} ({total} Byte = EEPROM 0x000-0x{total - 1:03X}) gelesen")
+    return bytes(out), total
+
+
+def read_lock_timer_4mv(kwp):
+    """Liest den 4MV-Login-Sperrtimer aus dem KWP2000-RAM (0x0E5F48..0x0E5F55: Subtimer 0x3A in ms,
+    Rest-Ticks 0x42, Startwert 0x46 = 0x001C = 28 Ticks a 65,536 s ~= 30,6 min).
+    Gibt (rest_ticks, start_ticks, rest_sekunden) oder None zurueck, falls Layout abweicht."""
+    addr = 0x0E5F48
+    try:
+        try:
+            kwp.request([0x2C, 0x80, 0x04], timeout=1.5)
+        except Exception:
+            pass
+        r = kwp.request([0x2C, 0x80, 0x03, 0x00, 14, (addr >> 16) & 0xFF, (addr >> 8) & 0xFF, addr & 0xFF], timeout=1.5)
+        if not r or r[:2] != b"\x6c\x80":
+            return None
+        r = kwp.request([0x21, 0x80], timeout=1.5)
+        try:
+            kwp.request([0x2C, 0x80, 0x04], timeout=1.0)
+        except Exception:
+            pass
+        if not r or r[:2] != b"\x61\x80" or len(r) < 16:
+            return None
+        buf = r[2:16]
+        sub = int.from_bytes(buf[0:2], "big")      # 0x3A(a1) in ms, 16-Bit-Ueberlauf alle 65,536 s
+        rest = int.from_bytes(buf[8:10], "big")    # 0x42(a1)
+        start = int.from_bytes(buf[12:14], "big")  # 0x46(a1) = 0x001C
+        if start != 0x001C or rest > start:
+            return None
+        tick_s = 65.536
+        rest_s = max(0.0, (rest - 1) * tick_s + ((65536 - sub) / 1000.0)) if rest > 0 else 0.0
+        return rest, start, rest_s
+    except Exception:
+        return None
+
+
+def fast_init_kwp(link, trace, target=0x10, source=0xF1, baud=10400):
+    """ISO 14230 Fast Init (25 ms LOW, 25 ms HIGH, dann 81 StartCommunication).
+    4MV-Bootloader (Boot4MV r06, 0x1C26..0x1CA8): erkennt den Break, setzt SCBR 0x4C (10400 Baud)
+    und antwortet auf 81 mit C1 6B 8F."""
+    if hasattr(link, "set_baud") and getattr(link, "baud_aktuell", baud) != baud:
+        link.set_baud(baud)
+    link.flush_input()
+    t0 = time.monotonic()
+    link.ser.break_condition = True
+    diag.busy_wait_until(t0 + 0.025)
+    link.ser.break_condition = False
+    diag.busy_wait_until(t0 + 0.050)
+    link.flush_input()
+    kwp = Kwp(link, trace, addressed=True, target=target, source=source)
+    r = kwp.request([0x81], timeout=1.5)
+    if len(r) >= 3 and r[0] == 0xC1:
+        LETZTE_KEYS["kb"] = (r[1], r[2])
+    return kwp, r
+
+
+def _read_available(link, timeout):
+    """Liest sofort alle verfuegbaren Bytes (kehrt beim ersten Byte zurueck, wartet nicht auf feste Laenge)."""
+    ser = link.ser
+    if hasattr(ser, "in_waiting") and os.name == "nt":
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            w = ser.in_waiting
+            if w:
+                return ser.read(w)
+            time.sleep(0.0002)
+        return b""
+    if hasattr(ser, "fileno"):
+        import select
+        ready, _, _ = select.select([ser.fileno()], [], [], max(0.0, timeout))
+        if ready:
+            return ser.read(64)
+        return b""
+    # Fallback fuer Mock-Links im Test
+    return link.read(16, timeout)
+
+
+def boot4mv_direkt(link, trace, baud=10400, timeout=15.0, status=print):
+    """Boot4MV r06 Direkteinstieg beim Einschalten (Code 0x003AAA..0x003C00):
+      1. Sendet wiederholt 0x80 ohne tcdrain/flush (bei 10400 Baud: 0,77 ms LOW = 8 Bitzeiten ->
+         CTM4 FCSM12 / 8 = SCCR0, Flankenfehler < 4%; passt ins ~11-ms-Zeitfenster nach Reset)
+      2. Kehrt sofort beim ersten Empfangsbyte zurueck: bei 0x55 unverzueglich 'JV' (0x4A 0x56) senden
+      3. Bootloader bleibt ohne Start der Anwendung (RAM 0xE8068 = 0x00, kein WFS-Bit 1!) in der
+         KWP2000-Schleife (0x0034F6) -> ISO-14230-Fast-Init (10400 Baud) + StartCommunication (0x81).
+    """
+    if hasattr(link, "set_baud"):
+        link.set_baud(baud)
+    link.flush_input()
+    status(f"4MV-Bootloader-Direkteinstieg ({baud} Baud): Steuergeraet erst ~3 s stromlos lassen, JETZT einschalten "
+           f"(12 V an) - warte bis {timeout:.0f} s auf Sync 0x55 ...")
+    deadline = time.monotonic() + timeout
+    got_55 = False
+    fremd = bytearray()
+    pulse_gap = (24.0 / baud) + 0.0022                  # 10400: 4,5 ms (0x80 + 0,5 ms + 0x55 + 2,2 ms FTDI-Reserve)
+    while time.monotonic() < deadline:
+        t_tx = time.monotonic()
+        link.ser.write(b"\x80")         # KEIN ser.flush()/tcdrain() - blockiert bei FTDI unter Linux 15-30 ms!
+        t_end = t_tx + pulse_gap
+        while True:
+            rem = t_end - time.monotonic()
+            if rem <= 0:
+                break
+            rx = _read_available(link, rem)
+            if not rx:
+                break
+            if b"\x55" in rx:
+                got_55 = True
+                trace("RX", diag.hexs(rx))
+                break
+            for b in rx:
+                if b != 0x80:
+                    trace("RX", f"{b:02X}")
+                    if len(fremd) < 32:
+                        fremd.append(b)
+        if got_55:
+            break
+    if not got_55:
+        extra = f" (empfangene Bytes ungleich 0x80: {diag.hexs(fremd)})" if fremd else " (nur 0x80-Echo, keine Antwort)"
+        raise diag.LinkError(f"Kein Boot4MV-Sync 0x55 innerhalb von {timeout:.0f} s{extra} "
+                             "- Steuergeraet waehrend der Wartezeit eingeschaltet? FTDI-Latenz 1 ms?")
+    trace("INFO", "Boot4MV Sync 0x55 empfangen -> sende 'JV' (4A 56)")
+    link.ser.write(b"JV")
+    link.read(4, 0.03)                  # Echo von 'JV' abholen
+    status("  Boot4MV-Sync 0x55 -> 'JV' gesendet, verbinde mit Bootloader (5-Baud 0x01 @ 10400 Baud) ...")
+    time.sleep(0.10)                    # Bootloader kopiert Flash-/ISR-Routinen ins RAM (0x2BA2)
+    # Erst schneller Fast-Init-Versuch (Boot4MV 0x1C6E/0x1B68 erwartet 81 exakt 21-27 ms nach Break-Ende),
+    # danach zuverlaessig 5-Baud-Init auf 0x01 @ 10400 Baud (Boot4MV 0x1904 -> 55 6B 8F, unabhaengig von USB-Jitter).
+    try:
+        kwp, r = fast_init_kwp(link, trace, target=0x10, source=0xF1, baud=10400)
+        keys = f"{r[1]:02X} {r[2]:02X}" if len(r) >= 3 else r.hex(" ")
+        return kwp, f"Boot4MV Direkteinstieg (JV + Fast-Init, Keys {keys})"
+    except Exception as e:
+        trace("INFO", f"Fast-Init nach 'JV': {e} -> versuche 5-Baud 0x01 @ 10400 Baud")
+    if hasattr(link, "set_baud"):
+        link.set_baud(10400)
+    link.baud_folge = None
+    link.ziel_baud = 10400
+    LETZTE_KEYS.pop("kb", None)
+    kwp_raw, _, how = diag.connect(link, [0x01], trace, status=lambda s: status("  " + s))
+    if kwp_raw is None:
+        raise diag.LinkError("Boot4MV nach 'JV' per 5-Baud 0x01 nicht im KWP2000-Modus erreicht")
+    kwp = Kwp(link, trace, addressed=True, target=0x10, source=0xF1)
+    kwp.request([0x3E], timeout=1.0)
+    return kwp, f"Boot4MV Direkteinstieg (JV + {how}, Ziel 0x10)"

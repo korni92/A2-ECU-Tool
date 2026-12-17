@@ -126,8 +126,44 @@ class _SimBase:
 
 
 class Sim4MV(_SimBase):
-    def __init__(self, image, seed=None):
+    def __init__(self, image, seed=None, eeprom=None):
         super().__init__(image, 0, ref_4mv, (0x4000, 0x7FFFF), seed)
+        self.eeprom_mem = bytearray(eeprom) if eeprom is not None else bytearray(b"\xff" * 1024)
+        self.dyn_slots = [(0, 0)] * 20
+
+    def request(self, data, timeout=1.0):
+        d = bytes(data)
+        if d[:2] == b"\x2c\x80":
+            self.calls.append(d[:8])
+            mode = d[2] if len(d) > 2 else 0
+            if mode == 0x04 and len(d) == 3:
+                self.dyn_slots = [(0, 0)] * 20
+                return b"\x6c\x80"
+            if mode == 0x03 and len(d) == 8:
+                slot, sz = d[3], d[4]
+                addr = int.from_bytes(d[5:8], "big")
+                if slot > 19:
+                    raise Nrc(0x2C, 0x75)
+                if not (0x0E4000 <= addr <= 0x0E78A5):
+                    raise Nrc(0x2C, 0x74)
+                self.dyn_slots[slot] = (sz, addr)
+                return b"\x6c\x80"
+            raise Nrc(0x2C, 0x12)
+        if d[:2] == b"\x21\x80":
+            self.calls.append(d[:8])
+            if not self.dyn_slots[0][0]:
+                raise Nrc(0x21, 0x75)
+            out = bytearray(b"\x61\x80")
+            for sz, addr in self.dyn_slots:
+                if not sz:
+                    break
+                if 0x0E446C <= addr and addr + sz <= 0x0E446C + len(self.eeprom_mem):
+                    off = addr - 0x0E446C
+                    out += self.eeprom_mem[off:off + sz]
+                else:
+                    out += b"\x00" * sz
+            return bytes(out)
+        return super().request(data, timeout)
 
     def _check_erase_extra(self, extra):
         if len(extra) != 6 or not any(extra):
