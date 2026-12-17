@@ -2,7 +2,8 @@
 - **4MV: login lock handled** – after an earlier wrong key the Boot4MV bootloader answers `27 01` with
   `7F 27 37` and restarts the lock on every attempt. The tool now waits for the lock to run out (checked with
   `1A 9C`, session kept with `3E`) and only then logs in; it also stops before the login if the bootloader is
-  not the verified `Boot4MV r06`. NRC texts for 0x35/0x36/0x37 and other ISO codes added.
+  not the verified `Boot4MV r06`. If the status byte (`1A 9C`, 6th byte) has bit 1 set, the bootloader would set
+  the lock instead of giving a seed – the tool checks this before `10 85` and before `27 01` and stops. NRC texts for 0x35/0x36/0x37 and other ISO codes added.
 - **MED7: VW unit as replacement proven** – a VW 036906013D (0261S01004, 5129) with the A2 software flashed by
   chip erase works in an A2 (coding ok, no faults). Same EEPROM layout, so *Enter VIN* works there too.
 - **MED7: software version change over OBD proven in both directions** – chip erase plus complete BIN

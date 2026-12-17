@@ -215,7 +215,12 @@ answers `7F 27 37` (requiredTimeDelayNotExpired) and restarts it**. When it runs
 mark. The tool therefore reads `1A 9C` in the bootloader first (6th byte, bit 2 = lock running), keeps the
 session with `3E` and only sends `27 01` when the lock is over. It also compares the bootloader ident (`1A 9B`)
 with `MARELLI Boot4MV r06` – the version the SA2 was checked against – and stops before the login otherwise.
-Seen on a Polo 036906034GM 5159 (December 2026): `7F 27 37` straight after `10 85`, so the mark was already set.
+**Status bit 1 triggers the lock:** on `27 01` the bootloader first looks at a status byte the application
+hands over (RAM 0xE8068, also the 6th byte of `1A 9C`). With **bit 1 set it gives no seed** – it sets the lock
+and the mark and answers `7F 27 37`. Seen on a Polo 036906034GM 5159 on the bench (December 2026): `1A 9C` before
+the attempt `00 FF FF 02`, after it `00 FF FF 06`. In the A2 car the byte was `01`. What bit 1 means is not known
+yet (programming condition from the application; possibly immobilizer or engine state). The tool reads the byte
+before `10 85` and again before `27 01` and stops if bit 1 is set.
 
 Open: which header the bootloader expects after `10 85` (the tool follows the key bytes after the reconnect),
 and how long a timer tick is.

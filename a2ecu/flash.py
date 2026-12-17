@@ -125,7 +125,29 @@ class VagFlasher:
             return resp
 
     # -------------------------------------------------------------- Schritte
+    def status_9c(self):
+        """6. Byte der Antwort auf 1A 9C (4MV: Status, Bit 2 = Sperre laeuft) oder None."""
+        try:
+            r = self.req([0x1A, 0x9C], timeout=2.0, what="status")
+        except Exception:
+            return None
+        return r[5] if len(r) > 5 and r[:2] == b"\x5a\x9c" else None
+
+    def login_erlaubt_pruefen(self, wo):
+        """4MV: Meldet das Steuergeraet Bit 1 im Status, beantwortet der Bootloader 27 01 nicht mit einem Seed,
+        sondern setzt Sperrzeit und Marke im EEPROM. Dann gar nicht erst einloggen."""
+        bit = getattr(self.p, "login_verbot_bit", 0)
+        if not bit or getattr(self.kwp, "simulated", False):
+            return
+        st = self.status_9c()
+        self.log("info", what="status_9c", wo=wo, status=None if st is None else f"{st:02X}")
+        if st is not None and st & bit:
+            raise FlashAbort(f"Steuergeraet meldet Status 0x{st:02X} ({wo}): Bit 1 gesetzt - der Bootloader wuerde auf "
+                             "27 01 keinen Seed geben, sondern die Login-Sperre setzen. Abgebrochen vor dem Login "
+                             "(Bedingung noch unbekannt; im Auto mit Wegfahrsperre war es bisher nicht gesetzt)")
+
     def programming_session(self):
+        self.login_erlaubt_pruefen("Anwendung, vor 10 85")
         self.status("Programmier-Session (10 85) ...")
         r = self.req([0x10, 0x85], timeout=3.0, what="session")
         if r[:2] != b"\x50\x85":
@@ -195,6 +217,7 @@ class VagFlasher:
     def login(self, sa2_script):
         self.status("Login (27 01 / 27 02) ...")
         self.bootloader_pruefen()
+        self.login_erlaubt_pruefen("Bootloader, vor 27 01")
         self.sperre_abwarten()
         try:
             r = self.req([0x27, 0x01], timeout=3.0, what="seed")

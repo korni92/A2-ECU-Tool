@@ -899,6 +899,7 @@ class TestLoginSperre4mv(unittest.TestCase):
         self.addCleanup(setattr, flash, "time", alt)
         gesendet = []
         kennung = [b"MARELLI Boot4MV r06"]
+        status = [None]
 
         class K:
             simulated = False
@@ -907,7 +908,7 @@ class TestLoginSperre4mv(unittest.TestCase):
                 data = bytes(data)
                 gesendet.append(data[:2])
                 if data[:2] == b"\x1a\x9c":
-                    return bytes([0x5A, 0x9C, 0, 0xFF, 0xFF, 0x06 if uhr[0] < 65 else 0x02])
+                    return bytes([0x5A, 0x9C, 0, 0xFF, 0xFF, status[0] if status[0] is not None else (0x04 if uhr[0] < 65 else 0x00)])
                 if data[:2] == b"\x1a\x9b":
                     return b"\x5a\x9b" + b"x" * 12 + kennung[0]
                 if data[:1] == b"\x3e":
@@ -923,6 +924,12 @@ class TestLoginSperre4mv(unittest.TestCase):
         self.assertEqual(len(seeds), 1)                       # erst nach Ablauf gefragt
         self.assertGreaterEqual(uhr[0], 65)
         self.assertIn(b"\x3e", gesendet)
+        gesendet.clear()
+        status[0] = 0x02                                      # Bit 1: Bootloader wuerde sperren
+        with self.assertRaises(flash.FlashAbort):
+            f.login(b"")
+        self.assertNotIn(b"\x27\x01", gesendet)
+        status[0] = None
         gesendet.clear()
         kennung[0] = b"MARELLI Boot4MV r07"                  # andere Version: vor 27 01 aufhoeren
         with self.assertRaises(flash.FlashAbort):
