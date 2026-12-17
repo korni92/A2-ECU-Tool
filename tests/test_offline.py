@@ -885,6 +885,51 @@ class TestEepromFgn(unittest.TestCase):
             eeprom.setze_fgn(bytes(512), "WAUZZZ8ZX3N000418")
 
 
+class TestLoginSperre4mv(unittest.TestCase):
+    """4MV-Bootloader: Sperrzeit nach falschem Key - warten mit 1A 9C/3E, kein 27 01 waehrend der Sperre."""
+
+    def test_warten_dann_login(self):
+        import types
+        import med7diag as d
+        from a2ecu import flash, profiles
+        uhr = [0.0]
+        alt = flash.time
+        flash.time = types.SimpleNamespace(sleep=lambda s: uhr.__setitem__(0, uhr[0] + s), time=alt.time,
+                                           monotonic=lambda: uhr[0])
+        self.addCleanup(setattr, flash, "time", alt)
+        gesendet = []
+        kennung = [b"MARELLI Boot4MV r06"]
+
+        class K:
+            simulated = False
+
+            def request(self, data, timeout=1.0):
+                data = bytes(data)
+                gesendet.append(data[:2])
+                if data[:2] == b"\x1a\x9c":
+                    return bytes([0x5A, 0x9C, 0, 0xFF, 0xFF, 0x06 if uhr[0] < 65 else 0x02])
+                if data[:2] == b"\x1a\x9b":
+                    return b"\x5a\x9b" + b"x" * 12 + kennung[0]
+                if data[:1] == b"\x3e":
+                    return b"\x7e"
+                if data[:2] == b"\x27\x01":
+                    if uhr[0] < 65:
+                        raise d.NegativeResponse(0x27, 0x37)
+                    return bytes([0x67, 0x01, 0, 0, 0, 0])          # Seed 0: frei
+                raise AssertionError(data)
+        f = flash.VagFlasher(K(), profiles.PROFILES["4mv"], status=lambda *a: None)
+        f.login(b"")
+        seeds = [g for g in gesendet if g == b"\x27\x01"]
+        self.assertEqual(len(seeds), 1)                       # erst nach Ablauf gefragt
+        self.assertGreaterEqual(uhr[0], 65)
+        self.assertIn(b"\x3e", gesendet)
+        gesendet.clear()
+        kennung[0] = b"MARELLI Boot4MV r07"                  # andere Version: vor 27 01 aufhoeren
+        with self.assertRaises(flash.FlashAbort):
+            f.login(b"")
+        self.assertNotIn(b"\x27\x01", gesendet)
+
+
 def types_ns(**kw):
     import types
     return types.SimpleNamespace(**kw)

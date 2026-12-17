@@ -35,6 +35,8 @@ class Profile:
     ident_sicherung: tuple = ()  # wo der Bootloader ihn sichert (im Bootbereich)
     boot_eeprom_cs: tuple = ()   # Bootmode: Chip-Select des EEPROM fuer ME7BootTool -SSC (Port, Pin)
     kline_bauds: tuple = (10400,)  # Baudraten fuer die K-Line, nacheinander versucht
+    login_sperre_bit: int = 0      # Bootloader: Bit im 6. Byte der Antwort auf 1A 9C = Login-Sperrzeit laeuft
+    bootloader_kennung: bytes = b""  # erwartete Kennung in 1A 9B des Bootloaders (SA2 nur dafuer geprueft)
     sektoren_obd: tuple = ()   # loeschbare Einheiten ueber OBD fuer "nur Aenderungen"
     notes: list = field(default_factory=list)
 
@@ -54,6 +56,11 @@ PROFILES = {
         # (0x8B3, 0x5B658/A), SCBR 0x4C = KWP2000 (Keys 6B 8F: Kopf mit Adressen, ~10400 Baud).
         # Baudsuche im Auto (30.11.2026): KWP1281 sauber 9400-10200, KWP2000 sauber 10000-10800.
         kline_bauds=((9800, 10400), 10400, 9800, 10000),
+        # Boot4MV: falscher Key -> EEPROM 0x5A = 0x55 und Sperrzeit (0x1C Takte); beim Start des Bootloaders
+        # mit gesetzter Marke laeuft sie wieder an. Jedes 27 01 waehrend der Sperre -> 7F 27 37 und Neustart
+        # der Sperrzeit! Abgelaufen -> Marke geloescht. 1A 9C im Bootloader: 5A 9C fl C D st, st|0x04 = Sperre.
+        login_sperre_bit=0x04,
+        bootloader_kennung=b"MARELLI Boot4MV r06",
         erase_fingerprint=True, transfer_chunk=128,
         bootmode="", rom_checksum="4mv",
         notes=[

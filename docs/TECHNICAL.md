@@ -209,8 +209,16 @@ after the way back to 4628. EEPROM page 28/29 holds the ident of the software th
 | Read | `35` addr(3) `00` size(3) → `75 3F`, 58 bytes per `36` |
 | End | no ECU reset (`11`) in the bootloader: `82`, then ignition off/on |
 
-Open: how the application enters the bootloader on `10 85`, and which header the bootloader expects (the tool
-follows the key bytes after the reconnect).
+**Login lock:** a wrong key writes `0x55` to EEPROM 0x5A and starts a lock time (0x1C timer ticks). While
+the mark is set, the lock starts again every time the bootloader starts, and **every `27 01` during the lock
+answers `7F 27 37` (requiredTimeDelayNotExpired) and restarts it**. When it runs out, the bootloader clears the
+mark. The tool therefore reads `1A 9C` in the bootloader first (6th byte, bit 2 = lock running), keeps the
+session with `3E` and only sends `27 01` when the lock is over. It also compares the bootloader ident (`1A 9B`)
+with `MARELLI Boot4MV r06` – the version the SA2 was checked against – and stops before the login otherwise.
+Seen on a Polo 036906034GM 5159 (December 2026): `7F 27 37` straight after `10 85`, so the mark was already set.
+
+Open: which header the bootloader expects after `10 85` (the tool follows the key bytes after the reconnect),
+and how long a timer tick is.
 
 ## 5. SGO files
 

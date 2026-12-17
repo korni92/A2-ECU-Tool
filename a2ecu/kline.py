@@ -32,6 +32,13 @@ def protocol_of(kb1, kb2):
 
 diag.protocol_of = protocol_of
 
+# fehlende ISO-14230-Texte ergaenzen (med7diag bleibt unveraendert, NRC_TEXT ist ein Dict)
+for _nrc, _txt in ((0x23, "routineNotComplete"), (0x35, "invalidKey"), (0x36, "exceededNumberOfAttempts"),
+                   (0x37, "requiredTimeDelayNotExpired"), (0x40, "downloadNotAccepted"),
+                   (0x42, "canNotDownloadToSpecifiedAddress"), (0x50, "uploadNotAccepted"),
+                   (0x72, "generalProgrammingFailure")):
+    diag.NRC_TEXT.setdefault(_nrc, _txt)
+
 _dtc_name_med7diag = diag.dtc_name
 
 
