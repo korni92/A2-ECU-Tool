@@ -368,10 +368,9 @@ def synthesize(template: "Sgo", name: str, version: str, blocks, block_checksum=
     return Sgo.parse(bytes(out))
 
 
-# --------------------------------------------------------------------------- eingebaute Vorlage (MED7)
+# --------------------------------------------------------------------------- eingebaute Vorlagen (MED7, 4MV)
 # Kopf einer SGO ohne importierte Vorlage. Der A2-Flasher braucht davon nur das SA2-Skript; die
-# uebrigen Felder liest ein Werkstatttester (Name, Version, Baudraten-/KWP-Parameter). Werte wie in
-# Bosch-SGOs fuer ME7/MED7 (Format 0x11, BCB Type1, XOR GEHEIM). Am Geraet belegt: SA2 und Bloecke.
+# uebrigen Felder liest ein Werkstatttester (Name, Version, Baudraten-/KWP-Parameter).
 EINGEBAUT = {
     "med7": dict(
         baud=bytes.fromhex("03000000cecfd3cb00000000000000a028000014cecdca000000000000000048e8010087cdcbc6d3c9"
@@ -381,20 +380,32 @@ EINGEBAUT = {
         sa2=bytes.fromhex("6805814a05875fbd5dbd494c"),      # 5 Runden, Konstante 0x5FBD5DBD
         fmt=0x11,
     ),
+    "4mv": dict(
+        baud=bytes.fromhex("03000000cecfd3cb00000000000000a028000014cecdca000000000000000048e8010087cdcbc6d3c9"
+                           "00000000000000cf0300a7" + "00" * 32),
+        rei=bytes.fromhex("01000000020000000300000000000000" + "00" * 16),
+        acp=bytes.fromhex("0028020800"),
+        sa2=bytes.fromhex("68059302e1423a81818734611200814a06828706a3f203870a456428494c"),   # Boot4MV r06 0x1612
+        fmt=0x01,
+        key=bytes.fromhex("da677839f65b1594"),              # gueltiger 8-Byte-Schluessel (Positionen 0..7)
+    ),
 }
 BOSCH_TEXT = (" " * 208 + "\r\n[SOURCE]\nA2-ECU-Tool\n[CHECKSUM]\n000000\n[FORMAT]\n"
               "BCB Type1 (C) R. Bosch GmbH 2000 K3/EMW3-Ws\n[START_ADDRESS]\n0\n[END_ADDRESS]\n0\n\x1a")
 
 
 def eingebaute_vorlage(profil_key, name="A2ECU.sgm", version="0000"):
-    """Vorlage ohne importierte SGO (nur MED7). Gibt Sgo zurueck oder None."""
+    """Vorlage ohne importierte SGO (MED7 und 4MV). Gibt Sgo zurueck oder None."""
     k = EINGEBAUT.get(profil_key)
     if k is None:
         return None
     ident = name.encode("latin1")[:0x100].ljust(0x100, b"\xff") + b"\xff" * 4 + version.encode()[:4].ljust(4, b"0") \
         + b"\xff" * 5
     plain = b"\xff" * 16
-    stream = BOSCH_TEXT.encode("latin1") + bosch_xor(bcb_encode(plain, version=1))
+    if k["fmt"] == 0x01:
+        stream = mv4_encode(plain, k["key"])
+    else:
+        stream = BOSCH_TEXT.encode("latin1") + bosch_xor(bcb_encode(plain, version=1))
     out = bytearray(MAGIC) + struct.pack("<I", 2) + b"\x00" * 4 + b"\x00" * 24
     idx = [len(out)]
     out += inv(ident)

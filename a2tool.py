@@ -420,7 +420,7 @@ def cmd_obd(a):
             data = f.read_flash(script, p.image_base, size, erzwingen=erzw)
             (ok if data == bytes(start[:size]) else fail)(f"Trockenlauf Lesen: Daten = Simulation: "
                                                           f"{data == bytes(start[:size])}")
-            if getattr(ecu, "eeprom", None):
+            if isinstance(getattr(ecu, "eeprom", None), dict):
                 say("  Simuliertes EEPROM danach: " + ", ".join(f"0x{k:03X}={v:02X}" for k, v in ecu.eeprom.items()))
             log.close()
             return
@@ -518,7 +518,7 @@ def cmd_obd(a):
             start[p.protected[0] - p.image_base:p.protected[1] - p.image_base + 1]
         (ok if same else fail)(f"Trockenlauf gegen Simulation ({type(ecu).__name__}): Speicher = Stand: {same}")
         (ok if prot else fail)(f"Bootbereich unberuehrt: {prot}")
-        if getattr(ecu, "eeprom", None):
+        if isinstance(getattr(ecu, "eeprom", None), dict):
             say("  Simuliertes EEPROM danach: " + ", ".join(f"0x{k:03X}={v:02X}" for k, v in ecu.eeprom.items())
                 + ("  (Abschluss: 0x1E8 = 00, 0x1EA +1)" if ecu.eeprom.get(0x1E8) == 0 else ""))
         say(f"  {len(ecu.calls)} Anfragen, Protokoll: {logp}")
@@ -849,6 +849,9 @@ def kline_verbindung(g, a, **kw):
     --kline-baud erzwingt eine. Die gefundene wird im Geraet gemerkt."""
     from a2ecu import kline
     p = g.profile
+    direkt = bool(getattr(a, "direkt", False))
+    if direkt and p.key != "4mv":
+        raise WerkstattError("--direkt (Boot4MV-Direkteinstieg beim Einschalten) gibt es nur fuer das Profil 4mv")
     if getattr(a, "kline_baud", None):
         bauds = [int(a.kline_baud)]
     else:
@@ -878,7 +881,7 @@ def kline_verbindung(g, a, **kw):
             ok(f"K-Line: {'/'.join(map(str, b)) if isinstance(b, tuple) else b} Baud "
                "(fuer dieses Steuergeraet gemerkt)")
     return kline.Connection(port_of(a), p.kline_addresses, a.adressiert, a.verbose, say, bauds=bauds,
-                            merken=merken, **kw)
+                            merken=merken, direkt_4mv=direkt, **kw)
 
 
 def _baudsuche(g, a):
@@ -951,6 +954,12 @@ def cmd_diag(a):
                     say("  " + line)
             elif p.login_verbot_bit:
                 try:
+                    bl = k.read_ident(0xD0)
+                except d.NegativeResponse:
+                    bl = None
+                if bl:
+                    say("  Bootloader (1A D0): " + bytes(bl).decode("latin-1", "replace").strip())
+                try:
                     raw = k.read_ident(0x9C)
                 except d.NegativeResponse:
                     raw = None
@@ -958,11 +967,42 @@ def cmd_diag(a):
                     st = raw[3]
                     say("")
                     say(f"  Status 0x{st:02X}" + (": Login-Sperre aktiv (Marke im EEPROM)" if st & p.login_sperre_bit else "")
-                        + ("; Bit 1 gesetzt - Login ueber OBD wuerde die Sperre ausloesen, Lesen/Flashen bricht vorher ab"
+                        + ("; Bit 1 gesetzt (WFS3 nicht freigegeben, auf dem Tisch normal) - Login ueber 10 85 "
+                           "wuerde die Sperre ausloesen; auf dem Tisch --direkt nutzen oder im Auto mit angelerntem Schluessel"
                            if st & p.login_verbot_bit else ""))
+                    if st & p.login_sperre_bit:
+                        tm = kline.read_lock_timer_4mv(k)
+                        if tm is not None:
+                            rest, start, rest_s = tm
+                            say(f"  Login-Sperrtimer (RAM 0x0E5F50): {rest}/{start} Ticks (ca. {rest_s / 60:.1f} min / {rest_s:.0f} s verbleibend)")
+                        else:
+                            say("  Login-Sperrtimer: RAM-Adresse bei diesem Softwarestand abweichend (Sperrzeit ca. 10 min ab Einschalten)")
         elif a.aktion == "eeprom":
+            if p.key == "4mv":
+                from a2ecu import eeprom as eemod
+                st = Schritte("4MV-EEPROM lesen (KWP2000 0x2C/0x21, RAM-Spiegel 0x0E446C)",
+                              "Import und Auswertung (WFS3, PIN/SKC, Bootloader)")
+                st(1)
+                image, gelesen = kline.read_eeprom_4mv(k, status=say)
+                st(2)
+                out = os.path.join(g.root, "protokoll", f"{time.strftime('%Y%m%d_%H%M%S')}_obd_eeprom.bin")
+                with open(out, "wb") as fo:
+                    fo.write(image)
+                ok(f"{len(image)} Byte gespeichert ({gelesen} Byte aus RAM-Spiegel 0x000-0x{gelesen - 1:03X}, "
+                   f"Rest 0x{gelesen:03X}-0x3FF ungenutzt/FF), SHA {werkstatt.sha256(image)[:16]} -> {out}")
+                if image in (b"\xff" * len(image), bytes(len(image))):
+                    fail("Abbild leer (nur FF/00) - nicht importiert")
+                    st.fertig(False, "EEPROM leer")
+                    return 1
+                for line in eemod.mv4_bericht(image):
+                    say("  " + line)
+                for r in g.importieren(out, "eeprom", f"OBD gelesen (4MV 2C/21, 0x000-0x{gelesen - 1:03X})"):
+                    ok(f"EEPROM-Original {r['id']} (SHA {r['sha256'][:16]})")
+                st.fertig(True, "4MV-EEPROM gelesen")
+                g.verlauf(aktion="diagnose", art=a.aktion)
+                return
             if p.key not in ("med7", "me7"):
-                raise WerkstattError(f"{p.key}: EEPROM ueber OBD nicht vorgesehen (nur MED7/ME7, Spiegel 0x600000)")
+                raise WerkstattError(f"{p.key}: EEPROM ueber OBD nicht vorgesehen (nur MED7/ME7 und 4MV)")
             st = Schritte("EEPROM lesen (Development-Session, Spiegel 0x600000)",
                           "Import und Seiten-Pruefsummen")
             st(1)
@@ -1032,24 +1072,52 @@ def _eeprom_text(img):
 
 
 def _fgn_text(img):
-    """Zeile mit Fahrgestellnummer und Wegfahrsperren-Kennung (MED7-Layout), '' wenn nicht erkennbar."""
+    """Zeile mit Fahrgestellnummer, Wegfahrsperren-Kennung und PIN/SKC (MED7-Layout), '' wenn nicht erkennbar."""
     from a2ecu import eeprom
     if len(img) != eeprom.SIZE:
         return ""
     fgn, immo, gleich = eeprom.fgn_lesen(img)
-    if not eeprom.fgn_plausibel(fgn):
-        return ""
-    return (f"Fahrgestellnummer {fgn}, Wegfahrsperren-Kennung {immo}"
-            + ("" if gleich else " (Kopien abweichend!)"))
+    im = eeprom.med7_immo_lesen(img)
+    teile = []
+    if eeprom.fgn_plausibel(fgn):
+        teile.append(f"Fahrgestellnummer {fgn}, Wegfahrsperren-Kennung {immo}"
+                     + ("" if gleich else " (Kopien abweichend!)"))
+    if im["pin"] is not None or im["wfs_status"] in (0x01, 0x02):
+        teile.append(f"WFS {im['wfs_status_text']}" + ("" if im["wfs_status_gleich"] else " (Kopie abweichend!)")
+                     + f", PIN / SKC (VCDS): {im['pin_text']}"
+                     + ("" if im["pin_gleich"] else f" (Kopie: {im['pin_kopie']:05d})"))
+    return "\n  ".join(teile)
 
 
 def cmd_eeprom(a):
-    """EEPROM-Datei offline: anzeigen oder Fahrgestellnummer eintragen (z.B. Spender-EEPROM per Klammer)."""
+    """EEPROM-Datei offline: anzeigen (MED7 95040 oder 4MV 95080) oder Fahrgestellnummer eintragen (MED7).
+    Akzeptiert entweder einen Dateipfad oder (bei 'zeige') einen Geraetenamen aus der Werkstatt [und oN]."""
     from a2ecu import eeprom
-    with open(a.datei, "rb") as f:
+    pfad = a.datei
+    if a.aktion == "zeige" and not os.path.exists(pfad):
+        # Geraetename aus der Werkstatt (z.B. 'a2tool eeprom zeige NAME [oN]')
+        g = Geraet(ROOT, pfad)
+        oid = a.fgn
+        if oid:
+            o = g.original(oid)
+        else:
+            ees = [x for x in g.meta["originale"] if x["art"] == "eeprom"]
+            if not ees:
+                raise WerkstattError(f"Geraet {g.name!r} hat noch kein EEPROM-Original")
+            o = ees[-1]
+        pfad = os.path.join(g.root, "original", o["datei"])
+        say(f"  Original {o['id']} von {g.name}: {o['datei']}")
+    with open(pfad, "rb") as f:
         img = f.read()
+    if len(img) == eeprom.MV4_SIZE:
+        ok(f"4MV-EEPROM (95080, {len(img)} Byte): {pfad}")
+        for line in eeprom.mv4_bericht(img):
+            say("  " + line)
+        if a.aktion == "zeige":
+            return
+        raise WerkstattError("4MV-EEPROM: Fahrgestellnummer offline aendern nicht vorgesehen (nur MED7 95040)")
     if len(img) != eeprom.SIZE:
-        raise WerkstattError(f"{a.datei}: {len(img)} Byte - erwartet {eeprom.SIZE} (MED7, 95040)")
+        raise WerkstattError(f"{pfad}: {len(img)} Byte - erwartet {eeprom.SIZE} (MED7 95040) oder {eeprom.MV4_SIZE} (4MV 95080)")
     okp, bad = eeprom.pruefe(img)
     (ok if not bad else warn)(f"Seiten-Pruefsummen: {len(okp)} ok, {len(bad)} falsch"
                               + (f" (Seiten {', '.join(map(str, bad))})" if bad else ""))
@@ -1592,6 +1660,8 @@ def build_parser():
                         "weg, 0x1EA +1")
     p.add_argument("--ohne-abschluss", action="store_true",
                    help="MED7: Abschluss-Schritt weglassen (EEPROM 0x1E8 bleibt 80, 0x1EA unveraendert)")
+    p.add_argument("--direkt", action="store_true",
+                   help="4MV: Tisch-Bootloader-Direkteinstieg beim Einschalten (0x80 -> 0x55 -> 'JV', ohne WFS)")
     p.add_argument("--pruefsumme-falsch-ok", action="store_true")
     p.set_defaults(fn=cmd_obd)
 

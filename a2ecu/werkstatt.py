@@ -226,9 +226,18 @@ class Geraet:
         base = self.profile.image_base
         aenderungen = []
         if datei:
-            src = self._load_foreign(datei)
-            aenderungen.append({"art": "komplett", "quelle": os.path.basename(datei), "sha256_quelle": sha256(src),
-                                "geaenderte_bytes": sum(1 for x, y in zip(img, src) if x != y)})
+            src = bytearray(self._load_foreign(datei))
+            ps, pe = self.profile.protected[0] - base, self.profile.protected[1] - base + 1
+            boot_behalten = False
+            if all(b == 0xFF for b in src[ps:pe]) and not all(b == 0xFF for b in img[ps:pe]):
+                # Entpackte SGO / BIN ohne Bootbereich: Bootbereich der Basis (Steuergeraet) beibehalten
+                src[ps:pe] = img[ps:pe]
+                boot_behalten = True
+            ch = {"art": "komplett", "quelle": os.path.basename(datei), "sha256_quelle": sha256(bytes(src)),
+                  "geaenderte_bytes": sum(1 for x, y in zip(img, src) if x != y)}
+            if boot_behalten:
+                ch["bootbereich_beibehalten"] = True
+            aenderungen.append(ch)
             img[:] = src
         for spec in patches:
             adr, vals = spec.split("=")
@@ -453,7 +462,8 @@ class Geraet:
             blocks = [(a, img[a - p.image_base:e - p.image_base + 1], p.sgo_format) for a, e in layout]
             name, version = tmpl.name, tmpl.version or "0000"
             if eingebaut or profiles.guess_from_sgo(tmpl) != p.key:
-                m = re.search(rb"(0\d\d906\d\d\d[A-Z]{0,2})\s+ME?D?7[\d.]*\s+(\d{4})", img)
+                m = (re.search(rb"(0\d\d906\d\d\d[A-Z]{0,2})\s+ME?D?7[\d.]*\s+(\d{4})", img)
+                     or re.search(rb"(0\d\d906\d\d\d[A-Z]{0,2})\s+MARELLI\s+4MV\s+(\d{4})", img))
                 name, version = ((f"{m.group(1).decode()}_{m.group(2).decode()}.sgm", m.group(2).decode()) if m
                                  else (f"{name_hint}.sgm", "0000"))
             new = sgomod.synthesize(tmpl, name, version, blocks)

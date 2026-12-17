@@ -61,12 +61,14 @@ PROFILES = {
         # mit gesetzter Marke laeuft sie wieder an. Jedes 27 01 waehrend der Sperre -> 7F 27 37 und Neustart
         # der Sperrzeit! Abgelaufen -> Marke geloescht. 1A 9C im Bootloader: 5A 9C fl C D st, st|0x04 = Sperre.
         login_sperre_bit=0x04,
-        # Status-Byte (6. Byte von 1A 9C, App und Bootloader; RAM 0xE8068, von der App uebergeben): Bit 1 gesetzt
-        # -> der Bootloader gibt auf 27 01 KEINEN Seed, sondern setzt Sperre + Marke (Code 0x908-0x93A).
-        # Belegt: Polo 036906034GM am Tisch 00 FF FF 02 -> nach einem 27 01: 00 FF FF 06. A2 im Auto: ..01.
+        # Status-Byte (6. Byte von 1A 9C, App 0x044CC6 und Bootloader RAM 0xE8068): Bit 1 gesetzt, wenn
+        # WFS3 angelernt (EEPROM 0x093 == 3) und nicht authentifiziert (a5[0x135C] == 2, a5[0x13A6] == 0)
+        # oder gesperrt (0x093 == 4) -> Bootloader gibt auf 27 01 KEINEN Seed, sondern setzt Sperre + Marke
+        # (Code 0x908-0x93A). Belegt: Polo 036906034GM am Tisch 00 FF FF 02; A2 im Auto: ..01.
         login_verbot_bit=0x02,
         bootloader_kennung=b"MARELLI Boot4MV r06",
         erase_fingerprint=True, transfer_chunk=128,
+        sgo_layout=((0x004000, 0x07FFFF),),
         bootmode="", rom_checksum="4mv",
         notes=[
             "Bootloader-Dienste: 10 1A 20 27 31 33 34 35 36 37 3E 81 82 83 (Tabelle 0x3F7E).",
@@ -75,6 +77,10 @@ PROFILES = {
             "Download: 34 Adr(3) 01 Groesse(3) -> 74 C8; Daten = 8 Byte Schluessel + verschluesselt.",
             "Pruefung: 31 C5 Start(3) Ende(3) Summe(2); Ergebnis 33 C5 -> 73 C5 00.",
             "Lesen nach Login: 35 Adr(3) 00 Groesse(3) -> 75 3F; 36 liefert je 58 Byte.",
+            "EEPROM 95080 ueber OBD: RAM-Spiegel 0x0E446C..0x0E4801 (= EEPROM 0x000..0x395 inkl. WFS3-Block "
+            "0x096..0x0DD) per KWP2000 0x2C 80 03 + 0x21 80 ohne Login lesbar (App 0x044D04/0x044EA8).",
+            "Tisch-Bootloader (--direkt): Boot4MV r06 0x003AAA wartet bei Reset kurz auf 0x80 -> 0x55 -> 'JV', "
+            "bleibt ohne App/WFS im Bootloader (RAM 0xE8068 = 0x00, Bit 1 = 0), dann Fast-Init 0x81.",
             "Kein ECUReset (0x11) im Bootloader: Ende ueber 82 und Zuendung aus/an.",
         ]),
     "med7": Profile(

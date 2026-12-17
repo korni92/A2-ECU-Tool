@@ -61,7 +61,10 @@ class Logger:
 class VagFlasher:
     def __init__(self, kwp, profile, log=None, status=print, poll_timeout=300.0):
         self.kwp, self.p = kwp, profile
-        self.first_delay = 0.0 if getattr(kwp, "simulated", False) else 1.0
+        sim = getattr(kwp, "simulated", False)
+        # Boot4MV r06 (0x3F2E) hat P3max = 250 ms -> Pausen muessen unter 250 ms bleiben
+        self.first_delay = 0.0 if sim else (0.08 if profile.key == "4mv" else 1.0)
+        self.poll_delay = 0.0 if sim else (0.10 if profile.key == "4mv" else 0.5)
         self.c5_ok = 0               # erfolgreiche 33-C5-Abfragen in dieser Sitzung
         self.c5_ctr = 0              # Abbild von [1BB5] im Bootloader
         self.c5_letztes_ok = None
@@ -116,8 +119,8 @@ class VagFlasher:
                 resp = self.req(data, timeout=5.0, what=what)
             except Exception as e:
                 if _nrc_of(e) in busy and time.monotonic() - t0 < self.poll_timeout:
-                    if not getattr(self.kwp, "simulated", False):
-                        time.sleep(0.5)
+                    if self.poll_delay:
+                        time.sleep(self.poll_delay)
                     continue
                 raise
             if resp[:len(expect)] != bytes(expect):
@@ -142,9 +145,10 @@ class VagFlasher:
         st = self.status_9c()
         self.log("info", what="status_9c", wo=wo, status=None if st is None else f"{st:02X}")
         if st is not None and st & bit:
-            raise FlashAbort(f"Steuergeraet meldet Status 0x{st:02X} ({wo}): Bit 1 gesetzt - der Bootloader wuerde auf "
-                             "27 01 keinen Seed geben, sondern die Login-Sperre setzen. Abgebrochen vor dem Login "
-                             "(Bedingung noch unbekannt; im Auto mit Wegfahrsperre war es bisher nicht gesetzt)")
+            raise FlashAbort(f"Steuergeraet meldet Status 0x{st:02X} ({wo}): Bit 1 gesetzt (WFS3 nicht freigegeben) - "
+                             "der Bootloader wuerde auf 27 01 keinen Seed geben, sondern die Login-Sperre setzen. "
+                             "Abgebrochen vor dem Login (auf dem Tisch --direkt nutzen oder im Auto mit angelerntem "
+                             "Schluessel/Kombiinstrument)")
 
     def programming_session(self):
         self.login_erlaubt_pruefen("Anwendung, vor 10 85")
@@ -153,41 +157,70 @@ class VagFlasher:
         if r[:2] != b"\x50\x85":
             raise FlashAbort(f"Session: Antwort {r.hex(' ')}")
 
-    def sperre_abwarten(self, max_s=1800.0):
-        """4MV: Login-Sperrzeit nach einem frueheren falschen Key. Waehrend sie laeuft, darf KEIN 27 01
-        kommen (startet sie neu). Abgefragt wird mit 1A 9C, die Sitzung mit 3E gehalten. True = war gesperrt."""
+    def sperre_abwarten(self, max_s=2400.0):
+        """4MV: Login-Sperrzeit nach einem frueheren falschen Key (0x1C = 28 Ticks).
+        Waehrend sie laeuft, darf KEIN 27 01 kommen (startet sie neu). Boot4MV r06 hat P3max = 250 ms
+        (0x3F4A = 0x00FA), deshalb wird 3E alle ~100 ms gesendet (nicht alle 2 s!). Abbruch sofort,
+        wenn der Bootloader nicht mehr antwortet."""
         bit = getattr(self.p, "login_sperre_bit", 0)
         if not bit or getattr(self.kwp, "simulated", False):
             return False
 
         def gesperrt():
-            try:
-                r = self.req([0x1A, 0x9C], timeout=2.0, what="status")
-            except Exception:
-                return None
-            return bool(len(r) > 5 and r[:2] == b"\x5a\x9c" and r[5] & bit)
-        g = gesperrt()
+            r = self.req([0x1A, 0x9C], timeout=1.0, what="status")
+            if len(r) <= 5 or r[:2] != b"\x5a\x9c":
+                raise FlashAbort(f"Status 1A 9C: unerwartete Antwort {r.hex(' ')}")
+            st = r[5]
+            return bool(st & bit), st
+
+        try:
+            g, st = gesperrt()
+        except Exception:
+            return False
         if not g:
             return False
-        self.status("  Login-Sperrzeit laeuft (frueherer falscher Key, Marke im EEPROM). Warte, ohne 27 01 zu "
-                    "senden - jeder Login-Versuch wuerde sie neu starten ...")
-        t0 = last = time.monotonic()
+        self.status("  Login-Sperrzeit laeuft (frueherer falscher Key, Marke im EEPROM). Halte Bootloader mit 3E "
+                    "(alle ~100 ms, P3max=250 ms) ohne 27 01 ...")
+        t0 = last = last_min = time.monotonic()
+        fehler = 0
+        ok_3e = 0
+        bestaetigt = False
         while True:
-            time.sleep(2.0)
-            try:
-                self.req([0x3E], timeout=2.0, what="tester_present")
-            except Exception:
-                pass
+            time.sleep(0.05)
             now = time.monotonic()
-            if now - last >= 10.0:
-                last = now
-                g = gesperrt()
-                if g is False:
-                    self.status(f"  Sperrzeit abgelaufen nach {now - t0:.0f} s")
-                    self.log("info", what="sperrzeit", sekunden=round(now - t0))
-                    return True
-                if int(now - t0) % 60 < 10:
-                    self.status(f"  ... Sperrzeit laeuft noch ({(now - t0) / 60:.1f} min)")
+            try:
+                if now - last >= 10.0:
+                    last = now
+                    g, st = gesperrt()
+                    fehler = 0
+                    if not g:
+                        self.status(f"  Sperrzeit abgelaufen nach {now - t0:.0f} s (Status 0x{st:02X}, {ok_3e}x 3E->7E)")
+                        self.log("info", what="sperrzeit", sekunden=round(now - t0), ok_3e=ok_3e, status=f"{st:02X}")
+                        return True
+                    if not bestaetigt:
+                        bestaetigt = True
+                        self.status(f"  ... Bootloader aktiv ({ok_3e}x 3E->7E, 1A 9C Status 0x{st:02X}) - "
+                                    f"Sperrzeit laeuft ({now - t0:.0f} s)")
+                    elif now - last_min >= 60.0:
+                        last_min = now
+                        self.status(f"  ... Sperrzeit laeuft noch ({(now - t0) / 60:.1f} min, "
+                                    f"{ok_3e}x 3E->7E, Status 0x{st:02X})")
+                else:
+                    # Kurzer Timeout (120 ms < P3max=250 ms): beim Ablauf des Timers blockiert Boot4MV 0x27EE
+                    # fuer ~10 ms beim Loeschen von EEPROM 0x05A; ein verschlucktes 3E wird so rechtzeitig wiederholt.
+                    r = self.kwp.request(b"\x3e", timeout=0.12)
+                    if r[:1] != b"\x7e":
+                        raise FlashAbort(f"TesterPresent: unerwartete Antwort {r.hex(' ')}")
+                    ok_3e += 1
+                    if ok_3e == 1:
+                        self.log("info", what="tester_present", rx=r.hex(" "))
+                    fehler = 0
+            except Exception as e:
+                fehler += 1
+                self.log("fehler", what="sperre_keepalive", err=str(e), versuch=fehler, ok_3e=ok_3e)
+                if fehler >= 5:
+                    raise FlashAbort(f"Verbindung zum Bootloader waehrend der Sperrzeit verloren ({e}) - "
+                                     "Steuergeraet hat den Bootloader verlassen")
             if now - t0 > max_s:
                 raise FlashAbort(f"Login-Sperrzeit nach {max_s / 60:.0f} min nicht abgelaufen - Zuendung aus, "
                                  "spaeter erneut versuchen")
