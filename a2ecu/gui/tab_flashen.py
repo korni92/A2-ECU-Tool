@@ -75,6 +75,24 @@ def build_flashen_tab(app, parent):
                         "stellt die originalen 8 KB direkt wieder her. Boot4MV r06 (0x0000-0x3FFF) bleibt unberuehrt.",
               style="Hint.TLabel", wraplength=1040, justify="left").pack(anchor="w", pady=(4, 0))
 
+    # 4MV Experte+: Voll-BIN inkl. Bootloader (Sektor 0, analog MED7 Chip-Erase, z.B. AUA <-> BBY)
+    b4 = ttk.LabelFrame(parent, text="Experte+: 4MV Bootloader / Sektor 0 (0x0000-0x3FFF, z.B. AUA <-> BBY)",
+                        style="Danger.TLabelframe", padding=8)
+    b4.pack(fill="x", pady=(8, 0))
+    app.f_mv4_boot = b4
+    b4r = ttk.Frame(b4)
+    b4r.pack(fill="x")
+    app.b_mv4_boot_full = ttk.Button(b4r, text="Voll-BIN (512 KB inkl. Sektor 0) ...",
+                                     command=lambda: app.obd_4mv_boot(nur_boot=False))
+    app.b_mv4_boot_only = ttk.Button(b4r, text="Nur Bootloader (Sektor 0, 16 KB) ...",
+                                     command=lambda: app.obd_4mv_boot(nur_boot=True))
+    for b in (app.b_mv4_boot_full, app.b_mv4_boot_only):
+        b.pack(side="left", padx=(0, 6))
+    ttk.Label(b4, text="HOCHRISIKO (wie MED7 Chip-Erase): loescht und schreibt Sektor 0 (Bootloader) in ~0,9 s "
+                       "aus internem SRAM mit Vorab-Pruefsumme, Blank-Check, Bit-Verify & Retry. Stromausfall "
+                       "waehrend dieser ~0,9 s erfordert BDM/Programmer! Stabiles Netzteil Pflicht.",
+              style="Hint.TLabel", wraplength=1040, justify="left").pack(anchor="w", pady=(4, 0))
+
     # Experte / Bootmode (wird dynamisch nur eingeblendet, wenn das Profil es kann!)
     ex = ttk.LabelFrame(parent, text="Experte & Bootmode (nur MED7/ME7)", style="Danger.TLabelframe", padding=8)
     ex.pack(fill="x", pady=(8, 0))

@@ -386,19 +386,22 @@ class EepromBootDialog(Dialog):
 
 
 class CountdownDialog(Dialog):
-    """Zweistufiger Warte-Dialog nach Phase 1 (4MV 95080-EEPROM):
+    """Zweistufiger Warte-Dialog nach Phase 1 (4MV 95080-EEPROM oder Sektor-0-Bootloader):
       1. Nutzer schaltet 12 V aus und wieder ein und klickt '12 V ist AN - Timer starten'.
       2. Countdown-Timer + Fortschrittsbalken laufen runter; der Weiter-Button ist waehrenddessen gesperrt.
-      3. Nach Ablauf wird 'Phase 2 starten (8-KB-Restore)' freigegeben."""
+      3. Nach Ablauf wird der Phase-2-Button freigegeben."""
 
-    def __init__(self, master, wait_s: int = 5, ist_virgin: bool = True):
+    def __init__(self, master, wait_s: int = 5, ist_virgin: bool = True, modus: str = None):
         super().__init__(master, "Phase 1 fertig - jetzt 12 V aus/an")
         self.wait_s = max(3, int(wait_s))
+        self.modus = modus or ("virgin" if ist_virgin else "ee_file")
         self.phase = "power"   # power -> counting -> ready
         self._after_id = None
         self._t0 = None
         b = self.body
-        ttk.Label(b, text="8-KB-Helfer wurde erfolgreich geflasht!", font=("", 10, "bold")).pack(anchor="w")
+        kopf = ("48-KB-Sektor-0-Helfer wurde erfolgreich geflasht!"
+                if self.modus == "boot_s0" else "8-KB-Helfer wurde erfolgreich geflasht!")
+        ttk.Label(b, text=kopf, font=("", 10, "bold")).pack(anchor="w")
         ttk.Label(
             b,
             text="1. Steuergeraet 12 V fuer ca. 3 Sekunden AUSSCHALTEN.\n"
@@ -406,9 +409,13 @@ class CountdownDialog(Dialog):
                  "3. Sobald 12 V wieder AN ist, unten auf '12 V ist AN - Timer starten' klicken.",
             wraplength=500, justify="left",
         ).pack(anchor="w", pady=(8, 8))
-        hinweis = (f"Danach laeuft ein Timer ({self.wait_s} s), waehrend der Helfer die Virgin-Daten ins 95080 schreibt."
-                   if ist_virgin else
-                   f"Danach laeuft ein Timer ({self.wait_s} s), waehrend der Helfer alle 918 Bytes ins 95080 schreibt.")
+        if self.modus == "boot_s0":
+            hinweis = (f"WICHTIG: Netzteil stabil lassen! Der Timer ({self.wait_s} s) wartet, bis Sektor 0 "
+                       "(Bootloader, ~0,9 s) sicher geschrieben und verifiziert ist.")
+        elif self.modus == "virgin":
+            hinweis = f"Danach laeuft ein Timer ({self.wait_s} s), waehrend der Helfer die Virgin-Daten ins 95080 schreibt."
+        else:
+            hinweis = f"Danach laeuft ein Timer ({self.wait_s} s), waehrend der Helfer alle 918 Bytes ins 95080 schreibt."
         self.info_lbl = ttk.Label(b, text=hinweis, foreground="#444", wraplength=500, justify="left")
         self.info_lbl.pack(anchor="w", pady=(0, 8))
         self.pb = ttk.Progressbar(b, maximum=100, value=0, length=460)
@@ -435,7 +442,10 @@ class CountdownDialog(Dialog):
             self._t0 = time.monotonic()
             self.ok_btn.state(["disabled"])
             self.ok_btn.config(text=T(f"Bitte warten ({self.wait_s} s) ..."))
-            self.info_lbl.config(text="Bitte 12 V AN lassen! Der Helfer schreibt gerade ins 95080-EEPROM ...")
+            msg = ("Bitte 12 V absolut stabil AN lassen! Sektor 0 (Bootloader) wird geschrieben & verifiziert ..."
+                   if self.modus == "boot_s0" else
+                   "Bitte 12 V AN lassen! Der Helfer schreibt gerade ins 95080-EEPROM ...")
+            self.info_lbl.config(text=msg)
             self._tick()
         elif self.phase == "ready":
             self.result = True
@@ -448,7 +458,10 @@ class CountdownDialog(Dialog):
         self.pb["value"] = pct
         if rem > 0:
             sec = int(rem + 0.99)
-            self.timer_lbl.config(text=f"95080-EEPROM wird geschrieben - noch {sec} s ...")
+            lbl = (f"Sektor 0 (Bootloader) wird geschrieben - noch {sec} s ..."
+                   if self.modus == "boot_s0" else
+                   f"95080-EEPROM wird geschrieben - noch {sec} s ...")
+            self.timer_lbl.config(text=lbl)
             self.ok_btn.config(text=T(f"Bitte warten ({sec} s) ..."))
             self._after_id = self.after(200, self._tick)
         else:
@@ -457,6 +470,11 @@ class CountdownDialog(Dialog):
             self.pb["value"] = 100
             self.timer_lbl.config(text="Wartezeit abgelaufen - 12 V AN lassen und jetzt Phase 2 starten!",
                                   foreground="green")
-            self.info_lbl.config(text="Das 95080-EEPROM wurde geschrieben. Phase 2 stellt nun die aktiven 8 KB wieder her.")
-            self.ok_btn.config(text=T("Phase 2 starten (8-KB-Restore)"))
+            done_msg = ("Sektor 0 (Bootloader) wurde geschrieben. Phase 2 verifiziert ihn jetzt direkt."
+                        if self.modus == "boot_s0" else
+                        "Das 95080-EEPROM wurde geschrieben. Phase 2 stellt nun die aktiven 8 KB wieder her.")
+            btn_txt = ("Phase 2 starten (Verifizieren & App)" if self.modus == "boot_s0"
+                       else "Phase 2 starten (8-KB-Restore)")
+            self.info_lbl.config(text=done_msg)
+            self.ok_btn.config(text=T(btn_txt))
             self.ok_btn.state(["!disabled"])

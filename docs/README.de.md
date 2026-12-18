@@ -48,6 +48,7 @@ a2tool diag anpassen bby_test --kanal 50 --wert 01234 --port ...   # KWP1281 WFS
 a2tool obd lesen bby_test --direkt --port ...           # 4MV 512-KB-Backup am Tisch ohne Öffnen
 a2tool obd eeprom-schreiben bby_test --virgin --port ...           # 4MV Virgin über K-Line ohne Öffnen
 a2tool obd eeprom-schreiben bby_test --datei ee.bin --port ...     # 4MV 95080-Dump über K-Line schreiben
+a2tool obd boot-schreiben bby_test --bin full512k.bin --port ...   # 4MV Experte+: Voll-BIN inkl. Bootloader (Sektor 0)
 a2tool obd flashen bby_test --sgo 036906034CA_5949.sgo --port ...  # 4MV & MED7: SGO flashen
 
 a2tool stand neu bad_test versuch --basis o1 --patch 0x810B7C=0x34,0x36
