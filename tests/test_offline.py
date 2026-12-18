@@ -375,7 +375,8 @@ class TestEchteDateien(unittest.TestCase):
             si = g.stand_image(st)
             self.assertEqual(si[0x18000:0x18190], img[0x18000:0x18190])   # Ident vom Geraet
             self.assertTrue(checksums.check("med7", si)["ok"])
-            self.assertIn("2 Block/Bloecke geschrieben, 13 waren schon gleich", out)
+            # seit v0.2 korrigiert das Tool auch Main-ROM (0xFFFE0) und MoF: der Sektor 0x8F0000 kommt dazu
+            self.assertIn("3 Block/Bloecke geschrieben, 12 waren schon gleich", out)
 
     def test_abschluss_erzwingen(self):
         """Lesen mit Abschluss und BIN 'nur Aenderungen' ohne Abweichung: Bit 7 weg, 0x1EA +1;
