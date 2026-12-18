@@ -156,6 +156,27 @@ class TestV2Architecture(unittest.TestCase):
         self.assertEqual((sgo_h.blocks[0].start, sgo_h.blocks[0].end), (0x004000, 0x005FFF))
         self.assertEqual((sgo_r.blocks[0].start, sgo_r.blocks[0].end), (0x004000, 0x005FFF))
 
+    def test_mv4_boot_sector0_helfer(self):
+        import random
+        import struct
+        from a2ecu.ecu.mv4 import mv4boot_s0
+        # Leerer Bootbereich (SGO-BIN) MUSS abgelehnt werden!
+        with self.assertRaises(ValueError):
+            mv4boot_s0.validate_target_bootloader(b"\xff" * 0x4000)
+        # Synthetisches Ausgangs-Backup (Boot4MV r06) + fremder Ziel-Bootloader (z.B. AUA r04, Reset-PC 0x0200)
+        rng = random.Random(42)
+        cur = bytearray(rng.getrandbits(8) for _ in range(0x80000))
+        struct.pack_into(">II", cur, 0, 0x000E83E6, 0x00000100)
+        cur[0x3F6A:0x3F6A + 19] = b"MARELLI Boot4MV r06"
+        tgt = bytearray(rng.getrandbits(8) for _ in range(0x80000))
+        struct.pack_into(">II", tgt, 0, 0x000E83E6, 0x00000200)
+        tgt[0x3F6A:0x3F6A + 19] = b"MARELLI Boot4LV r04"
+        sgo_s0, sgo_app, info = mv4boot_s0.dry_run_sector0_helper(bytes(cur), bytes(tgt), status=lambda *a: None)
+        self.assertEqual(info["reset_pc"], 0x00000200)
+        self.assertIn("MARELLI Boot4LV r04", info["ident"])
+        self.assertEqual((sgo_s0.blocks[0].start, sgo_s0.blocks[0].end), (0x004000, 0x00FFFF))
+        self.assertEqual((sgo_app.blocks[0].start, sgo_app.blocks[0].end), (0x004000, 0x07FFFF))
+
 
 if __name__ == "__main__":
     unittest.main()

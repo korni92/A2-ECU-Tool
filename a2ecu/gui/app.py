@@ -213,12 +213,15 @@ class App(tk.Tk):
                 self.f_modus.pack(side="left", padx=(0, 14))
         else:
             self.f_modus.pack_forget()
-        # 4MV K-Line EEPROM-Kasten nur bei bench_direct (4MV)
+        # 4MV K-Line EEPROM- & Experte+ Bootloader-Kasten nur bei bench_direct (4MV)
         if c.bench_direct:
             if not self.f_mv4_ee.winfo_ismapped():
                 self.f_mv4_ee.pack(fill="x", pady=(8, 0))
+            if not self.f_mv4_boot.winfo_ismapped():
+                self.f_mv4_boot.pack(fill="x", pady=(8, 0))
         else:
             self.f_mv4_ee.pack_forget()
+            self.f_mv4_boot.pack_forget()
         # Experte & Bootmode Kasten nur bei Bootmode / Chip-Erase (MED7/ME7)
         if c.bootmode_flash or c.chip_erase:
             if not self.f_expert_flash.winfo_ismapped():
@@ -342,6 +345,8 @@ class App(tk.Tk):
         set_st(self.b_mv4_virgin, bool(g and port and has_fl and has_ee and c and c.bench_direct))
         set_st(self.b_mv4_eefile, bool(g and port and has_fl and c and c.bench_direct))
         set_st(self.b_mv4_eerest, bool(g and port and has_fl and c and c.bench_direct))
+        set_st(self.b_mv4_boot_full, bool(g and port and has_fl and c and c.bench_direct))
+        set_st(self.b_mv4_boot_only, bool(g and port and has_fl and c and c.bench_direct))
         set_st(self.b_binobd, bool(g and port and c and c.chip_erase))
         set_st(self.b_bread, bool(g and port and c and c.bootmode_flash))
         set_st(self.b_beread, bool(g and port and c and c.bootmode_eeprom))
@@ -769,6 +774,59 @@ class App(tk.Tk):
                        f"Aktive 8 KB (0x004000-0x005FFF) fuer {self.g.name} per K-Line wiederherstellen?",
                        parent=self):
             self.run(["obd", "eeprom-schreiben", self.g.name, "--nur-wiederherstellen", "--ja"] + extra + self.conn_args())
+
+    def obd_4mv_boot(self, nur_boot=False):
+        path = ask_open(parent=self, title="Komplette 4MV-BIN (512 KB inkl. Bootloader 0x0000-0x3FFF)",
+                        filetypes=[("4MV-BIN", "*.bin *.BIN *.ori"), ("alle", "*")])
+        if not path:
+            return
+        extra = ["--bin", path] + (["--nur-boot"] if nur_boot else [])
+        if self.direkt.get():
+            extra.append("--direkt")
+        r = mb.askyesnocancel(
+            "4MV Bootloader / Sektor 0 (Experte+)",
+            f"{self.g.name}: {os.path.basename(path)}\n\n"
+            "Erst einen Trockenlauf (Sim4MV + Pruefsummen/Bootloader-Check) machen?\n"
+            "Ja = Trockenlauf, Nein = jetzt echt ueber K-Line schreiben",
+            parent=self,
+        )
+        if r is None:
+            return
+        if r:
+            self.run(["obd", "boot-schreiben", self.g.name] + extra + ["--trocken"])
+            return
+        if not ConfirmWordDialog(
+            self, "HOCHRISIKO: 4MV Sektor 0 (Bootloader)",
+            f"{self.g.name}: Sektor 0 (Bootloader 0x0000-0x3FFF) aus {os.path.basename(path)} ueberschreiben!\n\n"
+            "ACHTUNG: Waehrend der ~0,9 s beim Loeschen/Schreiben von Sektor 0 darf 12 V NIEMALS abfallen,\n"
+            "sonst ist das Steuergeraet nur noch per BDM/Programmer rettbar!\n"
+            "Phase 1: 48-KB-Helfer flashen (~55 s)\n"
+            "Danach: 12 V 3 s AUS -> EIN (Timer 5 s)\n"
+            "Phase 2: Sektor 0 verifizieren" + ("" if nur_boot else " + 496-KB-App flashen (~9-10 min)"),
+            "BOOTLOADER",
+        ).run():
+            return
+
+        def start_phase1():
+            self.run(["obd", "boot-schreiben", self.g.name] + extra + ["--phase", "1", "--ja"] + self.conn_args(),
+                     on_done=nach_phase1)
+
+        def nach_phase1(rc):
+            self.load_device()
+            if rc != 0:
+                if rc not in (-15, -2) and mb.askretrycancel(
+                    "Phase 1 fehlgeschlagen",
+                    "Phase 1 (48-KB-Sektor-0-Helfer) wurde nicht abgeschlossen.\n\n"
+                    "Direkt erneut versuchen (ohne die Datei neu waehlen zu muessen)?",
+                    parent=self,
+                ):
+                    start_phase1()
+                return
+            if CountdownDialog(self, wait_s=5, modus="boot_s0").run():
+                p2 = [x for x in extra if x != "--direkt"]
+                self.run(["obd", "boot-schreiben", self.g.name] + p2 + ["--phase", "2", "--ja"] + self.conn_args())
+
+        start_phase1()
 
     def obd_bin(self):
         r = BinObdDialog(self, self.g).run()

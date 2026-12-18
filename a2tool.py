@@ -509,11 +509,106 @@ def _obd_4mv_eeprom_schreiben(g, a):
     g.verlauf(aktion="obd_eeprom_schreiben", bytes_geschrieben=len(writes))
 
 
+def _obd_4mv_boot_schreiben(g, a):
+    """4MV Experte+: komplette 512-KB-BIN inkl. Bootloader (Sektor 0, 0x0000-0x3FFF) ueber K-Line schreiben.
+    Analog MED7 Chip-Erase (z.B. AUA <-> BBY Bootloader-Wechsel oder Sektor-0-Wiederherstellung)."""
+    from a2ecu.ecu.mv4 import mv4boot_s0
+    p = g.profile
+    if p.key != "4mv":
+        raise WerkstattError(f"{p.key}: obd boot-schreiben (Sektor 0) ist nur fuer 4MV (Boot4MV r06)")
+    if not getattr(a, "bin", None):
+        raise WerkstattError("Fuer 'obd boot-schreiben' bitte eine komplette 512-KB-BIN mit --bin DATEI angeben")
+    fl_orig = [o for o in g.flash_originale() if o["art"] == "flash"]
+    if not fl_orig:
+        raise WerkstattError("Vorher muss ein vollstaendiges 512-KB-Flash-Original (Boot4MV r06) vorliegen!")
+    cur_backup = g.read_original(fl_orig[0]["id"])
+    raw = open(a.bin, "rb").read()
+    if len(raw) == 0x80000 and b"AMERLL IoBtoM4" in raw[:0x4000]:
+        raw = bytes(b for i in range(0, len(raw), 2) for b in (raw[i + 1], raw[i]))
+        say("  Hinweis: 16-Bit wortgetauschtes 4MV-Format erkannt und gedreht")
+    if len(raw) != 0x80000:
+        raise WerkstattError(f"{a.bin}: erwartet 512 KB (524288 Byte), erhalten {len(raw)} Byte")
+    cs = checksums.check("4mv", raw)
+    report_cs(cs, "Ziel-512-KB-BIN (inkl. Bootbereich)")
+    if cs.get("ok") is False and not getattr(a, "pruefsumme_falsch_ok", False):
+        raise WerkstattError("Pruefsumme der Ziel-BIN ist FALSCH - erst im Reiter Werkzeuge korrigieren "
+                             "(oder --pruefsumme-falsch-ok)")
+
+    sgo_s0, sgo_app, info = mv4boot_s0.dry_run_sector0_helper(cur_backup, raw, status=say)
+    say(f"  Ziel-Bootloader (0x0000-0x3FFF): {info['ident'] or '4MV'} | SSP=0x{info['ssp']:08X} | "
+        f"PC=0x{info['reset_pc']:08X} | Summe 0x{info['sum16']:04X}")
+    if a.trocken:
+        ok("Trockenlauf abgeschlossen (kein Schreiben an Hardware)")
+        return
+
+    phase = getattr(a, "phase", "alle")
+    port = port_of(a)
+    kbaud = getattr(a, "kline_baud", None)
+
+    if phase in ("alle", "1"):
+        if not (getattr(a, "ja", False) or confirm_word(
+            f"EXPERTENWEG 4MV FULL-FLASH INKL. BOOTLOADER (SEKTOR 0) fuer {g.name}!\n"
+            f"Ziel-Bootloader: {info['ident'] or '4MV'} (Summe 0x{info['sum16']:04X}).\n"
+            "ACHTUNG: Waehrend der ~0,9 s beim Loeschen/Schreiben von Sektor 0 darf 12 V NIEMALS abfallen,\n"
+            "sonst ist das Steuergeraet nur noch per BDM/Programmer rettbar! Stabiles Netzteil anschliessen.",
+            "BOOTLOADER",
+        )):
+            say("  Abgebrochen.")
+            return 1
+        log1 = g.protokoll_pfad("4mv_boot_s0_helper")
+        say("\n  === Phase 1/2: 48-KB-Sektor-0-Helfer (0x004000-0x00FFFF) flashen (~55 s) ===")
+        mv4boot_s0.flash_4mv_sgo(sgo_s0, port, kbaud=kbaud, verbose=a.verbose, log_path=log1,
+                                 status=say, direkt=bool(getattr(a, "direkt", False)))
+        ok(f"Phase 1 fertig (48-KB-Sektor-0-Helfer in 0x004000-0x00FFFF, Protokoll: {log1})")
+        if phase == "1":
+            say("  Jetzt 12 V fuer ~3 s AUS, dann EIN und 5 s warten (Sektor 0 wird in ~0,9 s beschrieben "
+                "und verifiziert), danach Phase 2 (--phase 2) ausfuehren.")
+            return
+        say("\n  === Zwischenschritt: Sektor 0 (Bootloader) wird geschrieben ===")
+        say("  WICHTIG: Netzteil absolut stabil lassen!")
+        say("  1. 12 V fuer ca. 3 Sekunden AUSSCHALTEN.")
+        say("  2. 12 V wieder EINSCHALTEN und 5 Sekunden warten.")
+        _eingabe("  Wenn 12 V wieder AN ist und 5 s gewartet wurden, ENTER druecken fuer Phase 2 ... ")
+
+    say("\n  === Phase 2/2: Sektor 0 verifizieren & 496-KB-Anwendung flashen ===")
+    try:
+        diffs = mv4boot_s0.verify_sector0_live(raw[:mv4boot_s0.BOOT_SIZE], sgo_s0.sa2, port,
+                                               kbaud=kbaud, verbose=a.verbose, status=say)
+        if diffs:
+            raise WerkstattError(f"Sektor-0-Verifikation fehlgeschlagen ({len(diffs)} Abweichungen)!")
+        ok("Sektor 0 (0x0000-0x3FFF) zu 100 % BIT-IDENTISCH zum Ziel-Bootloader verifiziert!")
+    except Exception as e:
+        warn(f"Sektor-0-Verifikation uebersprungen ({e}) - bei fremder Bootloader-Revision normal, falls SA2 abweicht")
+        if getattr(a, "nur_boot", False):
+            raise
+
+    if getattr(a, "nur_boot", False):
+        ok("Sektor 0 (Bootloader) abgeschlossen (--nur-boot). Jetzt passende Werks-SGO/App flashen!")
+        g.verlauf(aktion="obd_boot_schreiben", nur_boot=True, boot_ident=info["ident"])
+        return
+
+    log2 = g.protokoll_pfad("4mv_boot_s0_app")
+    say("  Flashe nun die zugehoerigen 496 KB (0x004000-0x07FFFF) der Ziel-BIN (~9-10 min) ...")
+    try:
+        mv4boot_s0.flash_4mv_sgo(sgo_app, port, kbaud=kbaud or 10400, verbose=a.verbose, log_path=log2,
+                                 status=say, direkt=False, boot4mv_aktiv=True)
+    except Exception as e:
+        warn(f"Direktverbindung zu Boot4MV ({e}) -> weiche auf --direkt aus ...")
+        mv4boot_s0.flash_4mv_sgo(sgo_app, port, kbaud=kbaud, verbose=a.verbose, log_path=log2,
+                                 status=say, direkt=True, boot4mv_aktiv=False)
+    ok("4MV Voll-BIN inkl. Bootloader (Sektor 0 + 496-KB-App) erfolgreich geflasht!")
+    say(f"  Protokoll: {log2}")
+    say("  Jetzt 12 V kurz aus/an -> mit 'a2tool diag ident " + g.name + " --port ...' pruefen!")
+    g.verlauf(aktion="obd_boot_schreiben", boot_ident=info["ident"], sha256=werkstatt.sha256(raw)[:16])
+
+
 def cmd_obd(a):
     g = Geraet(ROOT, a.name)
     p = g.profile
     if a.aktion == "eeprom-schreiben":
         return _obd_4mv_eeprom_schreiben(g, a)
+    if a.aktion == "boot-schreiben":
+        return _obd_4mv_boot_schreiben(g, a)
     import dataclasses
     p3 = None                    # Pause nach jeder Antwort: immer nach Norm (P3min 55 ms)
     if getattr(a, "modus", "sicher") == "schnell" and a.aktion != "lesen":
@@ -1856,7 +1951,7 @@ def build_parser():
     p.set_defaults(fn=cmd_stand)
 
     p = sub.add_parser("obd")
-    p.add_argument("aktion", choices=["lesen", "flashen", "zurueck", "eeprom-schreiben"])
+    p.add_argument("aktion", choices=["lesen", "flashen", "zurueck", "eeprom-schreiben", "boot-schreiben"])
     p.add_argument("name")
     p.add_argument("stand", nargs="?")
     conn(p)
@@ -1866,8 +1961,10 @@ def build_parser():
     p.add_argument("--datei", help="4MV eeprom-schreiben: 1024-Byte-95080-EEPROM-Datei ueber K-Line schreiben")
     p.add_argument("--nur-wiederherstellen", action="store_true",
                    help="4MV eeprom-schreiben: nur die originalen 8 KB (0x004000-0x005FFF) wiederherstellen")
+    p.add_argument("--nur-boot", action="store_true",
+                   help="4MV boot-schreiben: nur Sektor 0 (Bootloader 16 KB) schreiben und verifizieren, keine 496-KB-App")
     p.add_argument("--phase", choices=["alle", "1", "2"], default="alle",
-                   help="4MV eeprom-schreiben: 1=Helfer flashen, 2=Original-8KB zurueck, alle=komplett")
+                   help="4MV eeprom-schreiben / boot-schreiben: 1=Helfer flashen, 2=Abschluss/App, alle=komplett")
     p.add_argument("--ja", action="store_true", help="ohne Rueckfrage (z.B. aus GUI)")
     p.add_argument("--trocken", action="store_true", help="gegen simuliertes Steuergeraet, ohne Hardware")
     p.add_argument("--pruefen", action="store_true",

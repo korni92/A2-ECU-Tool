@@ -138,6 +138,7 @@ The same file (or `python3 a2tool.py` from source) is the command line tool. Com
 | `diag baudsuche NAME --port P [--bereich 8600:11400:200]` | find the K-Line baud rates (KWP1281 and KWP2000) |
 | `obd lesen NAME --port P [--direkt] [--abschluss-erzwingen]` | read the flash via OBD (`--direkt` for 4MV on bench) |
 | `obd eeprom-schreiben NAME --virgin\|--datei F\|--nur-wiederherstellen --port P` | **4MV:** write 95080 EEPROM (Virgin / 1024 B file) or 8 KB emergency restore over K-Line without opening |
+| `obd boot-schreiben NAME --bin FILE.bin [--nur-boot] --port P` | **4MV Expert+:** write full 512 KB BIN incl. Sector 0 bootloader (e.g. AUA ↔ BBY, requires `BOOTLOADER` confirmation) |
 | `stand neu NAME VERSION --basis o1 --patch 0x810B7C=0x34,0x36` | new version with patches |
 | `stand korrigieren NAME VERSION` | fix checksums into a new version |
 | `stand sgo NAME VERSION` | build the SGO for OBD flashing (built-in templates for 4MV & MED7) |
