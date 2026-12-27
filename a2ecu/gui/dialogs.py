@@ -18,10 +18,14 @@ class NewDeviceDialog(Dialog):
         self.name = tk.StringVar()
         ttk.Entry(b, textvariable=self.name, width=30).grid(row=0, column=1, sticky="we")
         ttk.Label(b, text="Profil:").grid(row=1, column=0, sticky="w")
-        self.profil = tk.StringVar(value="4mv")
-        ttk.Combobox(b, textvariable=self.profil, values=list(profiles.PROFILES), state="readonly",
-                     width=10).grid(row=1, column=1, sticky="w")
-        self.ptext = ttk.Label(b, text="", foreground="gray")
+        self._prof_choices = [
+            (f"{k}  [EXPERIMENTELL]" if p.experimental else k)
+            for k, p in profiles.PROFILES.items()
+        ]
+        self.profil = tk.StringVar(value=self._prof_choices[0] if self._prof_choices else "4mv")
+        ttk.Combobox(b, textvariable=self.profil, values=self._prof_choices, state="readonly",
+                     width=24).grid(row=1, column=1, sticky="w")
+        self.ptext = ttk.Label(b, text="", foreground="gray", wraplength=420, justify="left")
         self.ptext.grid(row=2, column=0, columnspan=2, sticky="w")
         ttk.Label(b, text="Notiz:").grid(row=3, column=0, sticky="w")
         self.notiz = tk.StringVar()
@@ -34,9 +38,18 @@ class NewDeviceDialog(Dialog):
             v.trace_add("write", lambda *a: self.validate())
         self.validate()
 
+    def _profil_key(self):
+        return (self.profil.get() or "").split()[0]
+
     def validate(self):
-        p = profiles.PROFILES.get(self.profil.get())
-        self.ptext.config(text=f"{p.title} - {p.hw_hint}" if p else "")
+        p = profiles.PROFILES.get(self._profil_key())
+        if p:
+            txt = f"{p.title} - {p.hw_hint}"
+            if p.experimental:
+                txt += "\n[EXPERIMENTELL] Noch nicht am echten Steuergeraet getestet!"
+            self.ptext.config(text=txt, foreground="#b36b00" if p.experimental else "gray")
+        else:
+            self.ptext.config(text="", foreground="gray")
         n = self.name.get()
         err = ""
         if not n:
@@ -49,7 +62,7 @@ class NewDeviceDialog(Dialog):
         self.ok_btn.state(["disabled"] if err else ["!disabled"])
 
     def on_ok(self):
-        self.result = (self.name.get(), self.profil.get(), self.notiz.get())
+        self.result = (self.name.get(), self._profil_key(), self.notiz.get())
         self.destroy()
 
 

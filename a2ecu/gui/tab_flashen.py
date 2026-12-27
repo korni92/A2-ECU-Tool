@@ -75,6 +75,41 @@ def build_flashen_tab(app, parent):
                         "stellt die originalen 8 KB direkt wieder her. Boot4MV r06 (0x0000-0x3FFF) bleibt unberuehrt.",
               style="Hint.TLabel", wraplength=1040, justify="left").pack(anchor="w", pady=(4, 0))
 
+    # MED7 K-Line EEPROM (ohne Oeffnen, C167-Helfer in 0x8D0000) - nur bei MED7.5.11 sichtbar!
+    ee7 = ttk.LabelFrame(parent, text="MED7.5.11 EEPROM ueber K-Line schreiben (ohne Oeffnen, C167-Helfer)", padding=8)
+    ee7.pack(fill="x", pady=(8, 0))
+    app.f_med7_ee = ee7
+    e7r = ttk.Frame(ee7)
+    e7r.pack(fill="x")
+    app.b_med7_virgin = ttk.Button(e7r, text="Virgin (Auslieferungszustand) schreiben ...", command=app.obd_med7_virgin)
+    app.b_med7_eefile = ttk.Button(e7r, text="95040-Datei schreiben ...", command=app.obd_med7_ee_file)
+    app.b_med7_eerest = ttk.Button(e7r, text="Flash-Restore (Notfall)", command=app.obd_med7_ee_restore)
+    app.med7_ee_flreset = tk.BooleanVar(value=False)
+    for b in (app.b_med7_virgin, app.b_med7_eefile, app.b_med7_eerest):
+        b.pack(side="left", padx=(0, 6))
+    ttk.Checkbutton(e7r, text="Flash-Status (0x1E8-0x1EA) bei Virgin mit zuruecksetzen",
+                    variable=app.med7_ee_flreset).pack(side="left", padx=(8, 0))
+    ttk.Label(ee7, text="Flasht nur 3 Sektoren (192 KB, ~2-3 min, Bootbereich 0x800000-0x80FFFF bleibt unberuehrt), "
+                        "schreibt 95040 per C167-SPI-Helfer und springt direkt in den Bootloader zurueck -> "
+                        "Phase 2 stellt die 3 originalen Sektoren wieder her. Fallnetz: Bootmode.",
+              style="Hint.TLabel", wraplength=1040, justify="left").pack(anchor="w", pady=(4, 0))
+
+    # ME7.1.1 ST10 K-Line EEPROM (ohne Oeffnen, EXPERIMENTELL) - nur bei ME7 sichtbar!
+    eem = ttk.LabelFrame(parent, text="ME7.1.1 (ST10) EEPROM ueber K-Line schreiben (ohne Oeffnen, EXPERIMENTELL)", padding=8)
+    eem.pack(fill="x", pady=(8, 0))
+    app.f_me7_ee = eem
+    emr = ttk.Frame(eem)
+    emr.pack(fill="x")
+    app.b_me7_virgin = ttk.Button(emr, text="Virgin (Auslieferungszustand) schreiben ...", command=app.obd_me7_virgin)
+    app.b_me7_eefile = ttk.Button(emr, text="95P08/95160-Datei schreiben ...", command=app.obd_me7_ee_file)
+    app.b_me7_eerest = ttk.Button(emr, text="Flash-Restore (Notfall)", command=app.obd_me7_ee_restore)
+    for b in (app.b_me7_virgin, app.b_me7_eefile, app.b_me7_eerest):
+        b.pack(side="left", padx=(0, 6))
+    ttk.Label(eem, text="[EXPERIMENTELL - noch nicht am echten Steuergeraet getestet] ST10F275 (z.B. 022906032LP): "
+                        "flasht nur 2 externe Sektoren (0x800000 & 0x8F0000), schreibt 95P08/95160 ueber P6.3 "
+                        "(16-Bit-SPI) und kehrt per RAM[0x0F4000]=1 direkt in den internen ST10-Bootloader zurueck.",
+              style="Warn.TLabel", wraplength=1040, justify="left").pack(anchor="w", pady=(4, 0))
+
     # 4MV Experte+: Voll-BIN inkl. Bootloader (Sektor 0, analog MED7 Chip-Erase, z.B. AUA <-> BBY)
     b4 = ttk.LabelFrame(parent, text="Experte+: 4MV Bootloader / Sektor 0 (0x0000-0x3FFF, z.B. AUA <-> BBY)",
                         style="Danger.TLabelframe", padding=8)

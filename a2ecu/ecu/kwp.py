@@ -765,17 +765,31 @@ class VagKwp1281(diag.KWP1281):
             return False
         raise diag.LinkError(f"KWP1281 Login: unerwarteter Blocktitel 0x{title:02X}")
 
-    def read_group(self, group: int) -> list:
-        """Messwertblock lesen (0x29). Gibt Liste (k_typ, a, b) je Zelle zurueck."""
+    def read_group_raw(self, group: int) -> bytes:
+        """Messwertblock roh lesen (0x29). Liefert die Nutzdaten der 0xE7-Antwort (oder 0xF4 bei Gruppe 000)."""
         if not (0 <= group <= 255):
             raise ValueError("Gruppe 0..255 erwartet")
         self.send_block(self.TITLE_READ_GROUP, bytes([group]))
         title, data = self.recv_block()
         if title == self.TITLE_NACK:
             raise diag.LinkError(f"Messwertblock {group:03d} nicht verfuegbar (NACK)")
-        if title != self.TITLE_GROUP_RESP:
+        if title not in (self.TITLE_GROUP_RESP, self.TITLE_BASIC_RESP):
             raise diag.LinkError(f"Messwertblock {group:03d}: unerwarteter Titel 0x{title:02X}")
+        return data
+
+    def read_group(self, group: int) -> list:
+        """Messwertblock lesen (0x29). Gibt Liste (k_typ, a, b) je Zelle zurueck."""
+        data = self.read_group_raw(group)
         return [(data[i], data[i + 1], data[i + 2]) for i in range(0, len(data) - 2, 3)]
+
+    def read_mwb_ascii(self, group: int) -> str:
+        """Liest einen ASCII-Messwertblock (z.B. MWB 081: Typbyte 0x3F/0x5F + FIN + WFS-Kennung)."""
+        data = self.read_group_raw(group)
+        if not data:
+            return ""
+        # VAG KWP1281: Typ 0x3F (4MV/MED7 MWB 081) oder 0x5F kennzeichnet reinen ASCII-Text
+        raw = data[1:] if data[0] in (0x3F, 0x5F) else data
+        return raw.decode("latin-1", "replace").strip()
 
     def basic_setting(self, group: int) -> bytes:
         """Grundeinstellung (0x28, z.B. Gruppe 60 Drosselklappe)."""
@@ -785,17 +799,23 @@ class VagKwp1281(diag.KWP1281):
             raise diag.LinkError(f"Grundeinstellung {group:03d} abgelehnt (NACK)")
         return data
 
+    def _parse_adapt_resp(self, title: int, data: bytes, channel: int, aktion: str) -> int:
+        if title == self.TITLE_NACK:
+            raise diag.LinkError(f"Anpassung {aktion} K{channel:02d} nicht verfuegbar/abgelehnt (NACK)")
+        if title == self.TITLE_ADAPT_RESP:
+            if len(data) >= 3:
+                return (data[1] << 8) | data[2]
+            if len(data) == 2:
+                return (data[0] << 8) | data[1]
+        raise diag.LinkError(f"Anpassung {aktion} K{channel:02d}: Antwort 0x{title:02X} {data.hex(' ')}")
+
     def read_adaptation(self, channel: int) -> int:
         """Anpassungskanal lesen (0x21). Gibt 16-Bit-Wert zurueck."""
         if not (0 <= channel <= 255):
             raise ValueError("Kanal 0..255 erwartet")
         self.send_block(self.TITLE_ADAPT_READ, bytes([channel]))
         title, data = self.recv_block()
-        if title == self.TITLE_NACK:
-            raise diag.LinkError(f"Anpassungskanal {channel:02d} nicht verfuegbar/gesperrt (NACK)")
-        if title != self.TITLE_ADAPT_RESP or len(data) < 3:
-            raise diag.LinkError(f"Anpassung lesen K{channel:02d}: Antwort 0x{title:02X} {data.hex(' ')}")
-        return (data[1] << 8) | data[2]
+        return self._parse_adapt_resp(title, data, channel, "lesen")
 
     def test_adaptation(self, channel: int, value: int) -> int:
         """Anpassungskanal testen (0x22). Gibt vom Steuergeraet bestaetigten 16-Bit-Wert zurueck."""
@@ -803,11 +823,7 @@ class VagKwp1281(diag.KWP1281):
             raise ValueError("Kanal 0..255 und Wert 0..65535 erwartet")
         self.send_block(self.TITLE_ADAPT_TEST, bytes([channel, (value >> 8) & 0xFF, value & 0xFF]))
         title, data = self.recv_block()
-        if title == self.TITLE_NACK:
-            raise diag.LinkError(f"Anpassung testen K{channel:02d}={value} abgelehnt (NACK)")
-        if title != self.TITLE_ADAPT_RESP or len(data) < 3:
-            raise diag.LinkError(f"Anpassung testen K{channel:02d}: Antwort 0x{title:02X} {data.hex(' ')}")
-        return (data[1] << 8) | data[2]
+        return self._parse_adapt_resp(title, data, channel, f"testen={value}")
 
     def save_adaptation(self, channel: int, value: int, wsc: int = 0) -> int:
         """Anpassungskanal speichern (0x2A, z.B. Kanal 50 WFS3-Anpassung mit Tacho-PIN)."""
@@ -817,11 +833,7 @@ class VagKwp1281(diag.KWP1281):
                          (wsc >> 16) & 0xFF, (wsc >> 8) & 0xFF, wsc & 0xFF])
         self.send_block(self.TITLE_ADAPT_SAVE, payload)
         title, data = self.recv_block()
-        if title == self.TITLE_NACK:
-            raise diag.LinkError(f"Anpassung speichern K{channel:02d}={value} abgelehnt (NACK)")
-        if title != self.TITLE_ADAPT_RESP or len(data) < 3:
-            raise diag.LinkError(f"Anpassung speichern K{channel:02d}: Antwort 0x{title:02X} {data.hex(' ')}")
-        return (data[1] << 8) | data[2]
+        return self._parse_adapt_resp(title, data, channel, f"speichern={value}")
 
     def recode(self, coding: int, wsc: int = 0) -> list:
         """Steuergeraete-Codierung schreiben (0x10). Gibt aktualisierte Ident-Texte zurueck."""
@@ -834,31 +846,63 @@ class VagKwp1281(diag.KWP1281):
 
 
 class Kwp1281Session:
-    """Kontextmanager fuer eine offene VAG-KWP1281-Diagnosesitzung (Adresse 0x01 Motor, 0x17 Tacho ...)."""
+    """Kontextmanager fuer eine offene VAG-KWP1281-Diagnosesitzung (Adresse 0x01 Motor, 0x17 Tacho ...).
+    Unterstuetzt eine einzelne Baudrate (baud=...) oder eine geordnete Liste (bauds=(9800, 10400, 9600))."""
 
-    def __init__(self, port, address=0x01, baud=9800, verbose=False, status=print):
-        self.port, self.address, self.baud, self.verbose, self.status = port, address, baud, verbose, status
+    def __init__(self, port, address=0x01, baud=9800, bauds=None, verbose=False, status=print):
+        self.port, self.address, self.verbose, self.status = port, address, verbose, status
+        self.bauds = list(bauds) if bauds else [baud]
+        self.baud = self.bauds[0]
         self.link = None
         self.kwp = None
         self.ident = []
 
     def __enter__(self):
-        trace = diag.make_trace(self.verbose)
+        trace = diag.Trace(self.verbose)
         self.link = make_link(self.port, trace)
-        self.link.open()
-        if hasattr(self.link, "set_baud"):
-            self.link.set_baud(self.baud)
-        (kb1, kb2), _ = diag.try_init(self.link, self.address, trace, diag.W4_RETRY,
-                                      lambda s: self.status("  " + s))
-        if (kb1, kb2) != (0x01, 0x8A):
-            self.link.close()
-            raise diag.LinkError(f"Steuergeraet 0x{self.address:02X} meldete Keys {kb1:02X} {kb2:02X} (kein KWP1281)")
-        self.kwp = VagKwp1281(self.link, trace)
-        self.ident = self.kwp.read_ident()
-        return self
-
-    def __exit__(self, *exc):
-        if self.kwp is not None:
-            self.kwp.end()
+        if getattr(self.link, "hint", None):
+            self.status(self.link.hint)
+        letzter = None
+        try:
+            for b in self.bauds:
+                if len(self.bauds) > 1:
+                    self.status(f"  KWP1281 Baudrate {b} ...")
+                if hasattr(self.link, "set_baud"):
+                    self.link.set_baud(b)
+                self.link.ziel_baud = b
+                self.link.baud_folge = None
+                try:
+                    (kb1, kb2), _ = diag.try_init(self.link, self.address, trace, diag.W4_RETRY,
+                                                  lambda s: self.status("  " + s))
+                except Exception as e:
+                    letzter = e
+                    time.sleep(0.3)
+                    continue
+                if diag.protocol_of(kb1, kb2) != "KWP1281":
+                    letzter = diag.LinkError(
+                        f"Steuergeraet 0x{self.address:02X} meldete Keys {kb1:02X} {kb2:02X} (kein KWP1281)"
+                    )
+                    time.sleep(0.3)
+                    continue
+                self.baud = b
+                self.kwp = VagKwp1281(self.link, trace)
+                self.ident = self.kwp.read_ident()
+                return self
+        except Exception:
+            if self.link is not None:
+                self.link.close()
+                self.link = None
+            raise
         if self.link is not None:
             self.link.close()
+            self.link = None
+        raise letzter or diag.LinkError(f"Keine KWP1281-Verbindung zu 0x{self.address:02X}")
+
+    def __exit__(self, *exc):
+        try:
+            if self.kwp is not None:
+                self.kwp.end()
+        finally:
+            if self.link is not None:
+                self.link.close()
+                self.link = None

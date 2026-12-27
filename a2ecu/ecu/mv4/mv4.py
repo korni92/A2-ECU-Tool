@@ -1,5 +1,5 @@
 """Magneti Marelli IAW 4MV (Audi A2 1.4 BBY) - Profil & Plugin."""
-from a2ecu.ecu.base import Capabilities, EcuPlugin, Profile
+from a2ecu.ecu.base import AnlernConfig, Capabilities, EcuPlugin, Profile
 from a2ecu.ecu.mv4 import mv4chk, mv4eeprom
 
 MV4_CAPS = Capabilities(
@@ -9,15 +9,33 @@ MV4_CAPS = Capabilities(
     bootmode_flash=False,
     bootmode_eeprom=False,
     eeprom_obd_read=True,
+    eeprom_kline_write=True,
     eeprom_virgin=True,
     eeprom_virgin_write_via="kline-8k",
     eeprom_fgn=False,
     eeprom_status_edit=False,
     bench_direct=True,
     kwp1281_diag=True,
+    wfs_anlernen=True,
     sgo_builtin=True,
     chip_erase=False,
     abschluss_c5=False,
+)
+
+MV4_ANLERNEN = AnlernConfig(
+    unterstuetzt=True,
+    adresse=0x01,
+    kwp1281_bauds=(9800, 10400, 9600),
+    kanal_wfs=50,
+    kanal_lesewert_erwartet=32000,
+    mwb_ident=81,
+    mwb_wfs_status=0,
+    braucht_login_bei_gebraucht=True,
+    braucht_login_bei_virgin=False,
+    wsc_standard=12345,
+    zuendung_pause_s=60,
+    hinweis="4MV: Gebraucht -> Spender-PIN als KWP1281-Login (0x2B), Virgin -> direkt Kanal 50. "
+            "Pruefung ueber MWB 081 (FIN + WFS-Kennung).",
 )
 
 MV4_PROFILE = Profile(
@@ -45,6 +63,7 @@ MV4_PROFILE = Profile(
     bootmode="",
     rom_checksum="4mv",
     caps=MV4_CAPS,
+    anlernen=MV4_ANLERNEN,
     notes=[
         "Bootloader-Dienste: 10 1A 20 27 31 33 34 35 36 37 3E 81 82 83 (Tabelle 0x3F7E).",
         "Login: 27 01 -> 4-Byte-Seed, Key per SA2 (Routine 0x1612), 27 02 Key -> 67 02 34.",

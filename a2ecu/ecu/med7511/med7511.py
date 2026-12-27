@@ -1,5 +1,5 @@
 """Bosch MED7.5.11 (Audi A2 1.6 FSI BAD) - Profil & Plugin."""
-from a2ecu.ecu.base import Capabilities, EcuPlugin, Profile
+from a2ecu.ecu.base import AnlernConfig, Capabilities, EcuPlugin, Profile
 from a2ecu.ecu.med7511 import med7511chk, med7511eeprom
 
 MED7_CAPS = Capabilities(
@@ -9,15 +9,33 @@ MED7_CAPS = Capabilities(
     bootmode_flash=True,
     bootmode_eeprom=True,
     eeprom_obd_read=True,
+    eeprom_kline_write=True,
     eeprom_virgin=True,
-    eeprom_virgin_write_via="bootmode",
+    eeprom_virgin_write_via="kline-64k/bootmode",
     eeprom_fgn=True,
     eeprom_status_edit=True,
     bench_direct=False,
     kwp1281_diag=True,
+    wfs_anlernen=True,
     sgo_builtin=True,
     chip_erase=True,
     abschluss_c5=True,
+)
+
+MED7_ANLERNEN = AnlernConfig(
+    unterstuetzt=True,
+    adresse=0x01,
+    kwp1281_bauds=(10400, 9600, 9800),
+    kanal_wfs=50,
+    kanal_lesewert_erwartet=32000,
+    mwb_ident=81,
+    mwb_wfs_status=91,
+    braucht_login_bei_gebraucht=True,
+    braucht_login_bei_virgin=False,
+    wsc_standard=12345,
+    zuendung_pause_s=60,
+    hinweis="MED7.5.11: Gebraucht -> Spender-PIN als KWP1281-Login (0x2B), Virgin -> direkt Kanal 50. "
+            "Pruefung ueber MWB 081 (FIN + WFS-Kennung) und MWB 091 (WFS-Status).",
 )
 
 MED7_PROFILE = Profile(
@@ -51,6 +69,7 @@ MED7_PROFILE = Profile(
     boot_eeprom_cs=("Port4", "Pin7"),
     sektoren_obd=((0x810000, 0x81FFFF),) + tuple((a, a + 0xFFFF) for a in range(0x820000, 0x900000, 0x10000)),
     caps=MED7_CAPS,
+    anlernen=MED7_ANLERNEN,
     notes=[
         "Bootmode lesen und schreiben am Teststeuergeraet erprobt (med7toolbox).",
         "OBD-Lesen per RequestUpload erprobt, byte-gleich zum Bootmode-Dump.",

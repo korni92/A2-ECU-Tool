@@ -11,7 +11,8 @@ hardware. For using the tool see the [README](../README.md) and the [user guide]
 - [6. Checksums](#6-checksums)
 - [7. MED7: flash status in the EEPROM](#7-med7-flash-status-in-the-eeprom)
 - [8. MED7: boot mode](#8-med7-boot-mode)
-- [9. What is proven and what is open](#9-what-is-proven-and-what-is-open)
+- [9. K-Line EEPROM writing without opening, WFS3/WFS4a & VDO A2 cluster](#9-k-line-eeprom-writing-without-opening-wfs3wfs4a--vdo-a2-cluster)
+- [10. What is proven and what is open](#10-what-is-proven-and-what-is-open)
 
 ---
 
@@ -309,20 +310,53 @@ ME7BootTool (from C167BootTool, GPL-3.0, included) loads Minimon into RAM and th
 
 Boot mode is the way back when the bootloader itself is damaged. The 4MV has no comparable path in this tool.
 
-## 9. What is proven and what is open
+## 9. K-Line EEPROM writing without opening, WFS3/WFS4a & VDO A2 cluster
 
-| Topic | MED7.5.11 | 4MV |
-|---|---|---|
-| K-Line connection (KWP1281 → KWP2000) | proven (bench and car) | **proven in a car** (30.11.2026) |
-| Identification, fault memory read/clear | proven | **proven in a car** |
-| EEPROM via OBD | proven (pages may be refused) | – |
-| Read flash over OBD | proven (identical to boot mode dump) | implemented, untested |
-| Flash SGO over OBD | proven (safe and fast mode) | implemented, untested |
-| Complete BIN over OBD (changes only / all) | proven | – |
-| Complete BIN over OBD with chip erase (incl. boot area, version change 4699 → 5130 → 4628) | **proven** (12.12.2026) | – |
-| VW 036906013D (0261S01004) with A2 software in an A2 | **proven** (coding ok, no faults) | – |
-| SGO with the built-in template | blocks identical to the original-template SGO; flashing still to be confirmed | – |
-| Boot mode flash + EEPROM read/write | proven | – |
-| Finalizing / forced finalizing after read | proven | – |
+### MED7.5.11 C167 K-Line 95040 helper (`a2ecu/ecu/med7511/med7511eehelper.py`)
+Verified from `036906013F` `4628` and `5130` dumps (`0x0000–0x7FFF` and `0x8040–0xDAFF` are 100 % byte-identical):
+- **Bootloader app entry (`0x7844–0x7856`):** reads the 32-bit entry pointer at `0x808000` (`0x8D7AB0` on `4628`, `0x8DABD0` on `5130`) and jumps via `CALLS 0x00, 0x0F62`.
+- **Helper placement:** 4-byte `JMPS 0x8D:0x0400` at the entry pointer + ~350 B C167 code + 512 B target 95040 at `0x8D0400` (well away from all 8 KB ROMSYS boundaries). Only 3 sectors (`0x810000`, `0x8D0000`, `0x8F0000` ≈ 111 KB BCB-compressed) change; boot area `0x800000–0x80FFFF` stays 100 % untouched and `med7511chk` reports `71/71 OK + ROMSYS OK`.
+- **95040 SPI driver (from MED7 bootloader `0xCAE0–0xCB4E`):** CS = **`P4.7`** (`7E E4`/`7F E4`), SSC pins `P3.8/9/13`, `SSCCON = 0x4637`, `SSCBR = 0x001F`, synchronized via `SSCRIC.7` (`0xBA`) + `SSCCON.12` (`SSCBSY`) with continuous `SRVWDT`. Compares each 16-byte page via `READ (0x03/0x0B)` first and writes **only differing pages** (`WREN 0x06`, `WRITE 0x02/0x0A`, WIP poll, read-back retry) → **100 % idempotent** on repeated power cycles.
+- **Automatic bootloader return:** disables SSC, sets `0xE2BA = 0x55`, and executes `JMPS 0x00, 0x7880` (the exact same path as a ROMSYS failure at `0x7574`), keeping the ECU directly in KWP2000 bootloader mode for Phase 2 sector restore (`33 C5` finalizes `0x1E8 = 0x00`).
+- **Immo3 precondition on the bench:** MED7 rejects `10 85` if Immo3 is active and unauthenticated (`1A 9C` bit 1 = `0x02`). Without opening the ECU, either work in the target car (matched key), or connect a bench A2 cluster + transponder coil over **CAN powertrain** (adapt donor ECU via `diag eeprom` donor PIN → KWP1281 Ch. 50 to the bench cluster, cycle 12 V → `10 85` is open!).
+
+### ME7.1.1 ST10F275 (`022906032LP`, `[EXPERIMENTAL]`: `me7eeprom.py` & `me7eehelper.py`)
+Verified from real `022906032LP` external 1 MB flash (`AM29F800BB`), internal 832 KB ST10F275 flash (`0x000000–0x0CFFFF`), and `BUB` `ST95160` (2048 B) EEPROM:
+- **Split flash architecture:** Reset vector, K-Line (`ASC0` `0xA5B8–0xBC82`) + TwinCAN KWP2000 bootloader, `"GEHEIM"` SGO `0x11` decoder (`0x008170`), SA2 constant `0x5FBD5DBD` (`0x00CEB4`), and `31 C4` 6-byte fingerprint check (`0xD21E`) all live in the **internal 832 KB ST10 flash** — untouched by OBD external-flash writes!
+- **External entry & bootloader return (`0x0E46–0x0E64`):** after checking the 8 KB ROMSYS boundary sum (`0x800000–0x8DFFFE`), the ST10 bootloader executes `CALLS 0x80, 0xE056`. On `RETS`, `0x0E4A` checks `RAM[0x0F4000]` (`EXTP #0x003D, #1; MOVB RL1, 0x0000`): if non-zero, it sets `[0x384000] = 0x4444` and calls `0x00:0x0C5A` (ST10 bootloader). Patching `0x80E056` + helper at `0x800400` modifies only **2 external sectors** (`0x800000`, `0x8F0000`), passes 64/64 multipoint checksums, and leaves ST10 ROMSYS unchanged.
+- **EEPROM hardware (`0x8476–0x8590`, `0x8BEE–0x8C50`):** CS = **`P6.3`** (`3E E6`/`3F E6`), `SSCCON = 0x4637`, **16-bit SPI addressing** (`addr_hi`, `addr_lo` supporting both 1 KB `ST95P08` and 2 KB `ST95160`).
+- **Immo4a (WFS4a) on A3 8P MJ2004 (`022906032LP`):** Uses the same Bosch 16-byte page checksums on pages `1–4` & `11–16` as WFS3, with `AUX…` Immo-ID, **4-byte MAC** at `0x014–0x017` (WFS3 MED7 has `00 00` at `0x016–0x017`), **2-byte PIN** at `0x032–0x033`, and **7-byte Component Security (CS)** at `0x034–0x03A`. `me7_virgin()` resets all of them cleanly; vehicle adaptation on A3 8P requires CAN TP2.0 (VCDS over CAN for WFS4a Ch. 50; WFS4c ≥ MY07 requires CS/MAC transfer).
+
+### Audi A2 VDO cluster (`a2ecu/cluster/vdo_a2.py`, `8Z0 920` `D03–D06`, `93C86` 2 KB)
+Verified across **8 real A2 VDO EEPROM dumps** (`900 N`, `900 T`, `930 P`, `931 B` Mode 4 Virgin Diesel FIS, `931 D`, `931 G` D03 & D04, `950 J`), a live 192 KB `8Z0 920 931 G` (SW 73.00) 65C02 ROM dump, and **live hardware tests on real Audi A2 petrol & diesel FIS clusters**:
+- **Offsets:** `0x042–0x051` 8-word mileage (2 km resolution, strictly read-only!), `0x0C4/0x0D4` 8-pt speedo (`240`/`200`/`150 mph`), `0x108/0x10C/0x10E/0x112` RPM & petrol/diesel flags (`+0x092/0x12A/0x136/0x145` FSI extras), `0x126/0x132` NTC coolant sensor (`470 Ω` pullup) & `0x13F/0x14B` 6-pt coolant gauge (`60–90–120 °C` dial: `80–100 °C` plateau on 1.4/TDI, `80–115 °C` on 1.6 FSI BAD map thermostat, optional true-linear `60–120 °C`), `0x158/0x15E/0x16E/0x180/0x190` 8-pt fuel curve (`34 L old`, `34 L 1.2 TDI inv.`, `42 L new inv.`), `0x718` part number/SW, `0x726` 3× Immo3-ID, `0x7AB–0x7AD` 3× Immo3 mode (`0x04` = Mode 4 Virgin/New, `0x06` = Mode 6 Adapted, read-only), `0x7B6` VIN, `0x7E2` 3× LE PIN.
+- **Individual VDO factory stepper calibration & EU speedometer lead:**
+  - Every A2 cluster was individually optically calibrated at the VDO end-of-line bench: zero-stop offsets (`0x112`, `0x0D4`, `0x14B`, `0x190`, typically `0..23` steps) and full-scale endpoints vary per physical unit (e.g. `931 G` D03: RPM `0 -> 3995`, Speedo `0 -> 3994`; `931 B` D04: RPM `12 -> 4012`, Speedo `14 -> 4015`). Therefore, scale conversions must only modify the curve points in the cluster's own EEPROM rather than flashing a foreign full dump.
+  - Both large dials share the same 270° scale (`~4000` net steps). On the speedometer, the printed `240 km/h` (`200 km/h` / `150 mph`) mark is at **`0x0E0 = steps_8[6]`** (`231.2 km/h` real = `240 km/h` displayed due to ~3.8 % EU statutory speedometer lead, with the A2's 2:1 scale kink at `80 km/h` = 12 o'clock), while **`0x0E2 = steps_8[7]`** (`~4119–4141` steps) lies ~10 km/h *past* the printed scale end.
+- **Stepper RAM registers (`$12D6–$12DD`) & VCDS Output Test (`0x232BF` / `0x233AE`):**
+  - Hardware motor order verified in ROM (`0x8D31` / `0xBFE2`): **`$12D6:$12D7` = RPM**, **`$12D8:$12D9` = Fuel**, **`$12DA:$12DB` = Coolant Temp**, **`$12DC:$12DD` = Speedo**. ROM `0x7743` (`ADC #$15`) adds `+21` mechanical steps identically for normal driving and staging, so `$12D6–$12DD` use the exact same step coordinates as the EEPROM tables.
+  - Analog-Indicator Output Test (Bank 4 `0x232BF` / `0x233AE`): Phase 1 (`0x8E`) sweeps raw steps from point 0 to the last table point (`0x118`, `0x0E2`, `0x155`, `0x19C`); Phase 2 (`0x8F`) holds fixed physical calibration targets **`100.0 km/h`** (`0x0640`), **`3000 /min`** (`0x0BB8`), **`90.0 °C`** (`0x02D0`), and **`(Min+Max)/2` fuel** (`1/2` tank).
+- **Hardware ROM-patch engine (`0xAF60–0xB1BF`, registers `$1E64–$1E69`):** loads 2 chained records from EEPROM `0x32A–0x38D` (fixed 100 B before `0x38E: 7A 16 …`) 1:1 into RAM starting at `$1061`, verifying `B0 = sum(record[1:]) & 0xFF` (`^ 0xFF` if equal to `B1`), `B1 = 4*N + 2` (1..15 hardware patch bytes), even payload length (`93C86` 16-bit words), and 16-bit enable mask (`(1 << (N+1)) - 1`, e.g. `0x000F` for 3 slots, `0x007F` for 6 slots). Hardware comparators intercept **opcode fetches** (`0x6F51`, `0x8EC0`), not indirect jump-table data reads (`0x78E0`).
+- **D04/D06 factory patches (`0x32A–0x35F`, 54 B):** Block 1 (`26 B`) is sent over IPC to the FIS/sub-MCU (patches `$85DA -> LDA $02AA; AND #$1B; JMP $85DD`); Block 2 (`28 B`) patches main-MCU `$8EC0` (`STZ $0CA7; LDA #$03; TSB $0CA8; RTS`) to skip the 6-cycle ADC 6/7 sensor autodetect loop.
+- **SW7300 Staging Generator (`build_staging_slot` + `verify_staging_65c02`, live-proven on real A2 clusters):**
+  - *Mode 1 (`kompakt`, with BOTH D04/D06 factory patches preserved in exact `100/100 B`):* `26 B` Block 1 untouched + `9 B` Factory Patch 2 + `35 B` 65C02 RPM/Speedo staging on opcode hook **`0x6F51`** (6 ROM slots `$8EC0` & `$6F51`, mask `00 7F`). Uses the ROM's built-in Kl.15-ON countdown timer **`$12E1`** (`0x1E = 30`, decremented every 4 ticks in `0x6F25–0x6F38`, automatically reloaded on every cold boot `0x7140` and quick S-contact restart `0x7180`). Supports a **freely configurable 16-bit endpoint** (auto-calibrated per dump from `(0x118 + 0x0E0) / 2`) and writes **all 4 bytes** (`$12D6`, `$12D7`, `$12DC`, `$12DD`) on both sweep-up and return to `0x0000` (preventing idle-RPM low-byte overshoot and 200–300 /min hang during fast restarts).
+  - *Mode 2 (`alle4`, without factory patches):* 4 freely configurable 16-bit endpoints (`RPM, Tank, Temp, Tacho`), auto-calibrated per dump via `calc_a2_staging_targets()` from `0x118`, `0x19C`, `0x155`, `0x0E0`.
+  - Both modes support freely editable duration (`0.32–1.92 s`), built-in 65C02 instruction-level self-check (including simulated live-idle quick restart `0x01E5`), and a live Tkinter Canvas 4-gauge simulator + VDO-Editor dual-curve plotter (`a2ecu/gui/tacho_sim.py`).
+
+### Experimental Diesel ECU profiles (`edc15p`, `edc15`, `edc16`)
+- `edc15p` covers all Audi A2 TDI engines (`ANY`, `AMF`, `BHC`, `ATL`: `045906019x`, C167 + `AM29F400BT` 512 KB + `24C04` 512 B); `edc15` covers VP37 `1.9 TDI`; `edc16` covers `EDC16U1/U31/U34` (`MPC555/562`, 1–2 MB + `ST95320` 4 KB, BDM fallback). All are marked `experimental=True` until tested against real bench hardware.
+
+## 10. What is proven and what is open
+
+| Topic | MED7.5.11 | 4MV | ME7.1.1 (ST10) / EDC15P+ / EDC16 |
+|---|---|---|---|
+| K-Line connection (KWP1281 → KWP2000) | **proven** (bench & car) | **proven** (bench & car, `--direkt`) | `[EXPERIMENTAL]` |
+| Identification, fault memory, KWP1281 service | **proven** | **proven** | `[EXPERIMENTAL]` |
+| Immo3 Channel 50 adaptation (`anlernen.py`) | implemented + simulated | implemented + simulated | `[EXPERIMENTAL]` (note: WFS4a A3 8P uses CAN TP2.0) |
+| EEPROM via OBD (read) | **proven** (`0x23` + RAM shadow) | **proven** (`0x2C/0x21`, 918 B, PIN/Immo3) | Offline analysis: ME7 `95P08/95160` (WFS4a verified), EDC15 `24C04`, EDC16 `95320` |
+| EEPROM via K-Line (write without opening) | **C167 3-sector helper** (verified on `4628`/`5130` dumps + C167/SimBosch sim, bench test pending) | **proven on hardware** (8 KB helper, Virgin & full 95080 dump) | **ME7 ST10 2-sector helper** (verified on `LP` dumps + ST10/SimBosch sim, `[EXPERIMENTAL]`) |
+| Read flash over OBD | **proven** | **proven** (512 KB via `--direkt`) | `[EXPERIMENTAL]` |
+| Flash SGO / BIN over OBD | **proven** (incl. chip erase `4628 ↔ 5130` & VW `036906013D`) | **proven** (496 KB `GM 5159 → CA 5949` + Sector 0 boot restore) | ME7 SGO & 64× multipoint verified; OBD write `[EXPERIMENTAL]` |
+| Boot mode flash + EEPROM | **proven** | – (not needed) | C167 boot mode (EDC15/ME7 C167); BDM (EDC16) |
 
 Every request and response of every run is in `werkstatt/<ECU>/protokoll/*.jsonl`.
