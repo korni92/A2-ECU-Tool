@@ -1,6 +1,7 @@
 # Arbeitsdaten und Firmware nie einchecken (Fahrgestellnummer, Wegfahrsperre, Urheberrecht)
 werkstatt/
 backups/
+engineering.py
 *.bin
 *.ori
 *.sgo

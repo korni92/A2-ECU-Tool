@@ -17,9 +17,11 @@ from a2ecu.gui.common import (
     uebersetze, werkstatt_root, zeilen_zerlegen,
 )
 from a2ecu.gui.dialogs import BinObdDialog, CountdownDialog, EepromBootDialog, NewDeviceDialog, NewStandDialog
+from a2ecu.gui.tab_anlernen import build_anlernen_tab, refresh_anlernen_tab
 from a2ecu.gui.tab_diagnose import build_diagnose_tab
 from a2ecu.gui.tab_flashen import build_flashen_tab
 from a2ecu.gui.tab_sichern import build_sichern_tab
+from a2ecu.gui.tab_tacho import build_tacho_tab
 from a2ecu.gui.tab_werkzeuge import build_werkzeuge_tab
 from a2ecu.sprache import T
 from a2ecu.werkstatt import Geraet, WerkstattError
@@ -99,6 +101,7 @@ class App(tk.Tk):
         info.pack(fill="x")
         self.dev_info = ttk.Label(info, text="", style="Hint.TLabel", wraplength=1220, justify="left")
         self.dev_info.pack(anchor="w")
+        self.exp_banner = ttk.Label(info, text="", style="Warn.TLabel", wraplength=1220, justify="left")
         line = ttk.Frame(info)
         line.pack(fill="x")
         self.rw_info = ttk.Label(line, text="")
@@ -124,6 +127,8 @@ class App(tk.Tk):
         build_sichern_tab(self, tab("Lesen & Sichern"))
         build_flashen_tab(self, tab("Staende & Flashen"))
         build_werkzeuge_tab(self, tab("Werkzeuge (SGO / Pruefsummen / EEPROM)"))
+        build_anlernen_tab(self, tab("WFS3 Anlernen"))
+        build_tacho_tab(self, tab("VDO Tacho (93C86)"))
 
         # Ausgabe & Fortschritt
         lower = ttk.Frame(pw)
@@ -222,6 +227,18 @@ class App(tk.Tk):
         else:
             self.f_mv4_ee.pack_forget()
             self.f_mv4_boot.pack_forget()
+        # MED7 K-Line EEPROM-Kasten nur bei MED7.5.11
+        if p.key == "med7" and c.eeprom_kline_write:
+            if not self.f_med7_ee.winfo_ismapped():
+                self.f_med7_ee.pack(fill="x", pady=(8, 0))
+        else:
+            self.f_med7_ee.pack_forget()
+        # ME7.1.1 ST10 K-Line EEPROM-Kasten nur bei ME7
+        if p.key == "me7" and c.eeprom_kline_write:
+            if not self.f_me7_ee.winfo_ismapped():
+                self.f_me7_ee.pack(fill="x", pady=(8, 0))
+        else:
+            self.f_me7_ee.pack_forget()
         # Experte & Bootmode Kasten nur bei Bootmode / Chip-Erase (MED7/ME7)
         if c.bootmode_flash or c.chip_erase:
             if not self.f_expert_flash.winfo_ismapped():
@@ -263,14 +280,24 @@ class App(tk.Tk):
         if not n:
             self.g = None
             self.dev_info.config(text="Kein Steuergeraet angelegt. Oben rechts 'Neu ...' waehlen oder Reiter 'Werkzeuge' nutzen.")
+            self.exp_banner.pack_forget()
             self.rw_info.config(text="")
             self.ecu_info.config(text="")
+            refresh_anlernen_tab(self)
             self.update_buttons()
             return
         self.g = Geraet(werkstatt_root(), n)
         p = self.g.profile
-        self.dev_info.config(text=f"{p.title}  |  {p.hw_hint}"
+        exp_pre = "[EXPERIMENTELL]  " if p.experimental else ""
+        self.dev_info.config(text=f"{exp_pre}{p.title}  |  {p.hw_hint}"
                              + (f"  |  {self.g.meta['notiz']}" if self.g.meta.get("notiz") else ""))
+        if p.experimental:
+            note = p.experimental_note or "Dieses Steuergeraete-Profil wurde noch nicht am echten Steuergeraet getestet."
+            self.exp_banner.config(text=f"EXPERIMENTELL: {note}")
+            if not self.exp_banner.winfo_ismapped():
+                self.exp_banner.pack(anchor="w", after=self.dev_info)
+        else:
+            self.exp_banner.pack_forget()
         ok, txt = self.g.rueckweg()
         self.rw_ok = ok
         fl, ee = self.g.backup_status()
@@ -291,6 +318,7 @@ class App(tk.Tk):
         if keep:
             self.stv.selection_set(list(keep))
         self._apply_capabilities()
+        refresh_anlernen_tab(self)
         self.update_buttons()
 
     def orig_selected(self):
@@ -347,12 +375,25 @@ class App(tk.Tk):
         set_st(self.b_mv4_eerest, bool(g and port and has_fl and c and c.bench_direct))
         set_st(self.b_mv4_boot_full, bool(g and port and has_fl and c and c.bench_direct))
         set_st(self.b_mv4_boot_only, bool(g and port and has_fl and c and c.bench_direct))
+        is_m7_ee = bool(g and p and p.key == "med7" and c and c.eeprom_kline_write)
+        set_st(self.b_med7_virgin, bool(is_m7_ee and has_fl and has_ee))
+        set_st(self.b_med7_eefile, bool(is_m7_ee and has_fl))
+        set_st(self.b_med7_eerest, bool(is_m7_ee and has_fl and port))
+        is_me7_ee = bool(g and p and p.key == "me7" and c and c.eeprom_kline_write)
+        set_st(self.b_me7_virgin, bool(is_me7_ee and has_fl and has_ee))
+        set_st(self.b_me7_eefile, bool(is_me7_ee and has_fl))
+        set_st(self.b_me7_eerest, bool(is_me7_ee and has_fl and port))
         set_st(self.b_binobd, bool(g and port and c and c.chip_erase))
         set_st(self.b_bread, bool(g and port and c and c.bootmode_flash))
         set_st(self.b_beread, bool(g and port and c and c.bootmode_eeprom))
         set_st(self.b_bwrite, bool(s0 and port and self.rw_ok and c and c.bootmode_flash))
         set_st(self.b_bfile, bool(g and port and self.rw_ok and c and c.bootmode_flash))
         set_st(self.b_bewrite, bool(g and port and c and c.bootmode_eeprom))
+        can_anl = bool(g and c and c.wfs_anlernen)
+        set_st(self.b_anl_status, bool(can_anl and port))
+        set_st(self.b_anl_dry, can_anl)
+        set_st(self.b_anl_start, bool(can_anl and port))
+        set_st(self.b_anl_donor_from_ws, bool(g and self.anl_modus.get() == "gebraucht"))
         self.b_stop.state(["!disabled"] if busy else ["disabled"])
 
         reasons = []
@@ -774,6 +815,162 @@ class App(tk.Tk):
                        f"Aktive 8 KB (0x004000-0x005FFF) fuer {self.g.name} per K-Line wiederherstellen?",
                        parent=self):
             self.run(["obd", "eeprom-schreiben", self.g.name, "--nur-wiederherstellen", "--ja"] + extra + self.conn_args())
+
+    def obd_med7_virgin(self):
+        extra = ["--virgin"]
+        if self.med7_ee_flreset.get():
+            extra.append("--reset-flash-status")
+        self._obd_med7_ee(extra, "95040-EEPROM in den WFS3-Auslieferungszustand (Virgin) versetzen")
+
+    def obd_med7_ee_file(self):
+        path = ask_open(parent=self, title="MED7 95040-EEPROM-Datei (512 Byte)",
+                        filetypes=[("EEPROM-BIN", "*.bin *.BIN"), ("alle", "*")])
+        if not path:
+            return
+        self._obd_med7_ee(["--datei", path], f"95040-EEPROM mit {os.path.basename(path)} ueberschreiben")
+
+    def _obd_med7_ee(self, extra, besch):
+        r = mb.askyesnocancel(
+            "MED7 EEPROM ueber K-Line",
+            f"{self.g.name}: {besch}.\n\n"
+            "Erst einen Trockenlauf (SimBosch + C167-95040-Selbstpruefung) machen?\n"
+            "Ja = Trockenlauf, Nein = jetzt echt per K-Line schreiben",
+            parent=self,
+        )
+        if r is None:
+            return
+        if r:
+            self.run(["obd", "eeprom-schreiben", self.g.name] + extra + ["--trocken"])
+            return
+        if not self.port.get().strip() or not self.env_ok("pyserial"):
+            mb.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
+            return
+        ist_virgin = "--virgin" in extra
+        modus_args = ["--modus", self.modus.get()] if self.g.profile.fast_chunk else []
+        if not ConfirmWordDialog(
+            self, "MED7 EEPROM ueber K-Line",
+            f"{self.g.name}: {besch}.\n\n"
+            "Phase 1: C167-95040-Helfer (3 Sektoren = 192 KB, ~2-3 min) flashen\n"
+            "Danach: 12 V 3 s AUS -> EIN (Timer 5 s - schreibt 95040 & startet Bootloader)\n"
+            "Phase 2: Originale 3 Sektoren zurueckflashen (~2-3 min)\n\n"
+            "Bootbereich 0x800000-0x80FFFF bleibt unberuehrt.",
+            "EEPROM",
+        ).run():
+            return
+
+        def start_phase1():
+            self.run(["obd", "eeprom-schreiben", self.g.name] + extra + modus_args
+                     + ["--phase", "1", "--ja"] + self.conn_args(), on_done=nach_phase1)
+
+        def nach_phase1(rc):
+            self.load_device()
+            if rc != 0:
+                if rc not in (-15, -2) and mb.askretrycancel(
+                    "Phase 1 fehlgeschlagen",
+                    "Phase 1 (C167-95040-Helfer) wurde nicht abgeschlossen.\n\n"
+                    "Direkt erneut versuchen (ohne die Datei neu waehlen zu muessen)?",
+                    parent=self,
+                ):
+                    start_phase1()
+                return
+            if CountdownDialog(
+                self, wait_s=5, ist_virgin=ist_virgin,
+                titel="Phase 1 fertig - jetzt 12 V aus/an (MED7 95040)",
+                kopf="C167-95040-Helfer wurde erfolgreich geflasht!",
+                hinweis="Danach laeuft ein Timer (5 s), waehrend der C167-Helfer das 95040-EEPROM schreibt "
+                        "und direkt in den MED7-Bootloader springt.",
+                status_aktiv="Bitte 12 V AN lassen! Der C167-Helfer schreibt gerade ins 95040-EEPROM ...",
+                wait_fmt="95040-EEPROM wird geschrieben - noch {} s ...",
+                fertig_text="Das 95040-EEPROM wurde geschrieben. Phase 2 stellt nun die 3 originalen Sektoren wieder her.",
+                btn_go="Phase 2 starten (Flash-Restore)",
+            ).run():
+                self.run(["obd", "eeprom-schreiben", self.g.name, "--phase", "2", "--ja"]
+                         + modus_args + self.conn_args())
+
+        start_phase1()
+
+    def obd_med7_ee_restore(self):
+        modus_args = ["--modus", self.modus.get()] if self.g.profile.fast_chunk else []
+        if mb.askyesno("MED7 Flash-Restore",
+                       f"Aktive MED7-Flash-Sektoren fuer {self.g.name} per K-Line wiederherstellen?",
+                       parent=self):
+            self.run(["obd", "eeprom-schreiben", self.g.name, "--nur-wiederherstellen", "--ja"]
+                     + modus_args + self.conn_args())
+
+    def obd_me7_virgin(self):
+        self._obd_me7_ee(["--virgin"], "ME7.1.1 EEPROM (95P08/95160) in den WFS3-Auslieferungszustand (Virgin) versetzen")
+
+    def obd_me7_ee_file(self):
+        path = ask_open(parent=self, title="ME7.1.1 EEPROM-Datei (95P08 1 KB / 95160 2 KB)",
+                        filetypes=[("EEPROM-BIN", "*.bin *.BIN"), ("alle", "*")])
+        if not path:
+            return
+        self._obd_me7_ee(["--datei", path], f"ME7.1.1 EEPROM mit {os.path.basename(path)} ueberschreiben")
+
+    def _obd_me7_ee(self, extra, besch):
+        r = mb.askyesnocancel(
+            "ME7.1.1 (ST10) EEPROM ueber K-Line [EXPERIMENTELL]",
+            f"{self.g.name}: {besch}.\n\n"
+            "Erst einen Trockenlauf (SimBosch + ST10-SPI-Selbstpruefung) machen?\n"
+            "Ja = Trockenlauf, Nein = jetzt echt per K-Line schreiben (EXPERIMENTELL)",
+            parent=self,
+        )
+        if r is None:
+            return
+        if r:
+            self.run(["obd", "eeprom-schreiben", self.g.name] + extra + ["--trocken"])
+            return
+        if not self.port.get().strip() or not self.env_ok("pyserial"):
+            mb.showerror("Port", "Kein Port gewaehlt oder pyserial fehlt.", parent=self)
+            return
+        ist_virgin = "--virgin" in extra
+        if not ConfirmWordDialog(
+            self, "ME7.1.1 EEPROM ueber K-Line [EXPERIMENTELL]",
+            f"[EXPERIMENTELL] {self.g.name}: {besch}.\n\n"
+            "Phase 1: ST10-EEPROM-Helfer (2 externe Sektoren: 0x800000 & 0x8F0000) flashen\n"
+            "Danach: 12 V 3 s AUS -> EIN (Timer 5 s)\n"
+            "Phase 2: Originale 2 Sektoren zurueckflashen\n\n"
+            "Interner ST10-Bootloader bleibt unberuehrt. Fallnetz: Bootmode.",
+            "EEPROM",
+        ).run():
+            return
+
+        def start_phase1():
+            self.run(["obd", "eeprom-schreiben", self.g.name] + extra
+                     + ["--phase", "1", "--experimentell", "--ja"] + self.conn_args(), on_done=nach_phase1)
+
+        def nach_phase1(rc):
+            self.load_device()
+            if rc != 0:
+                if rc not in (-15, -2) and mb.askretrycancel(
+                    "Phase 1 fehlgeschlagen",
+                    "Phase 1 (ME7.1.1 ST10-Helfer) wurde nicht abgeschlossen.\n\nDirekt erneut versuchen?",
+                    parent=self,
+                ):
+                    start_phase1()
+                return
+            if CountdownDialog(
+                self, wait_s=5, ist_virgin=ist_virgin,
+                titel="Phase 1 fertig - jetzt 12 V aus/an (ME7.1.1 ST10)",
+                kopf="ST10-EEPROM-Helfer wurde erfolgreich geflasht!",
+                hinweis="Danach laeuft ein Timer (5 s), waehrend der ST10-Helfer das 95P08/95160 beschreibt "
+                        "und direkt in den internen ST10-Bootloader zurueckkehrt.",
+                status_aktiv="Bitte 12 V AN lassen! Der ST10-Helfer schreibt gerade ins EEPROM ...",
+                wait_fmt="ME7.1.1-EEPROM wird geschrieben - noch {} s ...",
+                fertig_text="Das EEPROM wurde geschrieben. Phase 2 stellt nun die 2 originalen Sektoren wieder her.",
+                btn_go="Phase 2 starten (Flash-Restore)",
+            ).run():
+                self.run(["obd", "eeprom-schreiben", self.g.name, "--phase", "2", "--experimentell", "--ja"]
+                         + self.conn_args())
+
+        start_phase1()
+
+    def obd_me7_ee_restore(self):
+        if mb.askyesno("ME7.1.1 Flash-Restore",
+                       f"Aktive ME7.1.1-Flash-Sektoren fuer {self.g.name} per K-Line wiederherstellen?",
+                       parent=self):
+            self.run(["obd", "eeprom-schreiben", self.g.name, "--nur-wiederherstellen", "--experimentell", "--ja"]
+                     + self.conn_args())
 
     def obd_4mv_boot(self, nur_boot=False):
         path = ask_open(parent=self, title="Komplette 4MV-BIN (512 KB inkl. Bootloader 0x0000-0x3FFF)",

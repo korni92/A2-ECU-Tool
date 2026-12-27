@@ -4,11 +4,16 @@ Read, back up, modify and flash the engine control units of the **Audi A2** – 
 or in boot mode – with a workshop-style safety net: untouchable originals, reproducible versions,
 checksums that are always checked, dry runs against a simulated ECU, and a logged way back.
 
-| ECU | Car | Diagnostics & Service | OBD Flash Read | OBD Flash Write | EEPROM | Boot mode |
+| ECU | Car | Status | Diagnostics & Service | OBD Flash | EEPROM | Boot mode |
 |---|---|---|---|---|---|---|
-| **Bosch MED7.5.11** | A2 1.6 FSI (BAD) | **proven** (KWP2000 + KWP1281) | **proven** | **proven on a test ECU** (SGO and complete BIN) | OBD read + boot mode read/write, **Virgin** | flash + EEPROM read/write, **proven** |
-| **Magneti Marelli 4MV** | A2 1.4 (BBY) | **proven** (car & bench, KWP2000 + KWP1281) | **proven** (512 KB, `--direkt` on bench) | **proven on hardware** (496 KB SGO/BIN, e.g. `GM 5159` → `CA 5949`) | **OBD read (`2C/21`, PIN/Immo3) & K-Line write without opening** (8 KB helper, Virgin & 95080 dump), **proven** | – (not needed) |
-| Bosch ME7.1.1 | reference only (SGO format) | – | – | – | – | – |
+| **Bosch MED7.5.11** | A2 1.6 FSI (BAD) | **proven** | KWP2000 + KWP1281 + **Immo3 Ch. 50** | Read & write **proven** (SGO, BIN, chip erase `4628 ↔ 5130`) | OBD read + **K-Line write without opening** (C167 3-sector helper, Virgin & 95040 file) + boot mode | Flash + EEPROM, **proven** |
+| **Magneti Marelli 4MV** | A2 1.4 (AUA/BBY) | **proven** | KWP2000 + KWP1281 + **Immo3 Ch. 50** | Read & write **proven** (`--direkt` bench, SGO/BIN, Expert+ Sector 0) | **OBD read (`2C/21`, PIN/Immo3) & K-Line write without opening** (8 KB helper, Virgin & 95080 file), **proven** | – (not needed) |
+| **Bosch EDC15P+** | A2 1.2/1.4 TDI (`ANY/AMF/BHC/ATL`) | `[EXPERIMENTAL]` | KWP1281 + Immo3 Ch. 50 prepared | Structure check (512 KB `29F400BT`) | 24C04 (512 B) read-only analysis (PIN/VIN/Immo-ID) | C167 fallback |
+| **Bosch EDC15V/VM+** | VAG 1.9 TDI VP37 | `[EXPERIMENTAL]` | KWP1281 + Immo3 Ch. 50 prepared | Structure check (512 KB `29F400BT`) | 24C04 (512 B) read-only analysis | C167 fallback |
+| **Bosch EDC16U1/U31/U34** | VAG TDI PD (`MPC555/562`) | `[EXPERIMENTAL]` | K-Line diag / WFS3-U1 prepared | Structure check (1–2 MB) | ST95320 (4 KB) read-only analysis (VIN/Immo-ID) | BDM (no C167) |
+| **Bosch ME7.1.1** | VAG 3.2 VR6 (`022906032LP`, ST10F275) | `[EXPERIMENTAL]` | KWP1281 + WFS3/WFS4a info | SGO `0x11` & 64× multipoint verified | **95P08 (1 KB) / 95160 (2 KB)** WFS3/WFS4a (MAC+CS+PIN) Virgin + **ST10 K-Line helper** (`P6.3`, 16-bit SPI, simulated) | ST10/C167 boot mode |
+
+Experimental ECU profiles (`edc15p`, `edc15`, `edc16`, `me7`) carry an orange **`[EXPERIMENTAL]`** badge in the UI until verified on real hardware.
 
 The user interface and all output are available in **English and German** (selector at the top right).
 
@@ -54,9 +59,11 @@ Without arguments the file opens the graphical interface. With arguments it is t
     without needing an immobilizer/cluster on the bench (prevents triggering the 31-minute login lock timer).
   - **95080 EEPROM write over K-Line (no opening):** temporarily flashes an 8 KB helper into sector 1
     (`0x004000–0x005FFF`), writes the Virgin block or a full 95080 dump via `Boot4MV r06`'s native SPI routine,
-    and restores the active 8 KB afterwards with a guided countdown timer and automatic fallback. Sector 0
-    (`Boot4MV r06`, `0x0000–0x3FFF`) is hardware write-protected.
-- **Boot mode (MED7 only, ECU opened):** ECU without power, bridge **pin 24 of the flash chip to ground via
+    and restores the active 8 KB afterwards with a guided countdown timer and automatic fallback.
+- **MED7.5.11 & ME7.1.1 (ST10) EEPROM write over K-Line (no opening):**
+  - **MED7.5.11 (`C167`, `95040`):** patches only the app entry inside 3 sectors (`0x81/0x8D/0x8F`, ~111 KB compressed, boot area `0x800000–0x80FFFF` untouched), writes changed 95040 pages via C167 SSC (`P4.7` CS) with idempotent read-back verification, jumps directly back into the MED7 bootloader (`0xE2BA=0x55 → 00:7880`), and restores the 3 original sectors in Phase 2. Works without opening in the car or on the bench once Immo3 is authorized (e.g. via a bench A2 cluster + matched transponder over CAN powertrain).
+  - **ME7.1.1 (`ST10F275`, `022906032LP`, `[EXPERIMENTAL]`):** leaves the internal 832 KB ST10 bootloader completely untouched, patches only 2 external sectors (`0x800000` & `0x8F0000`, entry `0x80E056`), writes 16-bit-addressed `ST95P08` (1 KB) / `ST95160` (2 KB) via `P6.3` CS, sets `RAM[0x0F4000]=1` + `RETS` to re-enter the ST10 bootloader, and restores both sectors in Phase 2. Note: A3 8P `022906032LP` uses **Immo4a (WFS4a)** (`AUX…`, 4-byte MAC + 7-byte CS + 2-byte PIN).
+- **Boot mode (MED7/EDC15/ME7, ECU opened):** ECU without power, bridge **pin 24 of the flash chip to ground via
   1 kΩ**, switch power on and keep the bridge until the first boot mode action has connected. The bridge can
   then be removed; several boot mode actions (read flash, read/write EEPROM, write flash) work one after another
   until the ECU restarts. Nothing has to be desoldered.
@@ -76,8 +83,10 @@ on the selected ECU profile.
 |---|---|
 | **Diagnostics & Service** | Identification (part number, SW version, flash status, 4MV lock timer), read/clear fault memory, read EEPROM via OBD (MED7 & 4MV incl. PIN/Immo3), scan baud rate. Plus **VAG KWP1281 Service** for any address (`0x01`, `0x17`, …): login, measuring blocks, coding, and adaptation (e.g. Ch. 50 Immo3 / Ch. 60 throttle body). |
 | **Backup / EEPROM** | Read flash via OBD (MED7 & 4MV with `--direkt` bench mode) or MED7 boot mode, read MED7 EEPROM in boot mode, import/inspect/export/remove read-only *originals* (BIN, SGO, EEPROM with PIN/Immo3 decoding). |
-| **Flash** | Create versions (patches, ranges, complete file), fix checksums into a new version, build SGO (built-in templates for both MED7 and 4MV), dry run, flash via OBD (version or SGO file), restore original. For **4MV**: guided K-Line 95080 EEPROM write (*Write Virgin*, *Write 95080 file*, *8 KB emergency restore*) with countdown timer. For **MED7**: Expert BIN via OBD, chip erase, and boot mode writing. |
-| **Tools** | Offline standalone tools (no ECU needed) for 4MV and MED7.5.11: **SGO ↔ BIN** (unpack/build with optional template SGO or built-in template), **Checksums** (verify & fix all 3 4MV sums / all 71+2 MED7.5.11 sums), and **EEPROM & Factory State (Virgin)** inspection/generation. |
+| **Flash** | Create versions (patches, ranges, complete file), fix checksums into a new version, build SGO (built-in templates for MED7, 4MV & ME7), dry run, flash via OBD (version or SGO file), restore original. Guided **K-Line EEPROM writing without opening** for **4MV** (8 KB helper), **MED7.5.11** (C167 3-sector helper) and **ME7.1.1 ST10** (`[EXPERIMENTAL]`, 2-sector helper) with countdown timer and emergency restore. Plus 4MV Expert+ Sector 0 bootloader, MED7 Expert BIN/chip-erase, and boot mode writing. |
+| **Tools** | Offline standalone tools (no ECU needed): **SGO ↔ BIN** (unpack/build), **Checksums** (4MV, MED7.5.11, ME7, plus structure checks for EDC15/EDC16), and **EEPROM & Factory State (Virgin)** inspection/generation (4MV 95080, MED7 95040, ME7 95P08/95160 incl. WFS4a MAC/CS, EDC15 24C04, EDC16 95320). |
+| **Immo3 Adaptation** | Guided **KWP1281 Channel 50** adaptation for Virgin and donor ECUs (`4MV`, `MED7.5.11`, `EDC15P+`, `EDC15`, `ME7`), with optional offline vehicle basis EEPROM import (VDO cluster 93C86 or old ECU EEPROM) and dry-run simulator. |
+| **VDO Cluster (93C86)** | Offline Audi A2 `8Z0 920` (`D03–D06`, 2 KB) dump tool: read-only display of part number, VIN, Immo3-ID, Mode 4/6 status, PIN, 8-word mileage & `0x32A` patch slot; verified 1-click presets (Petrol/FSI ↔ Diesel RPM, 34 L old ↔ 34 L 1.2 TDI inv. ↔ 42 L new inv. fuel curve, 240/200/UK mph speedo, 60–120 °C coolant temp plateau ↔ linear); manual curve editors; **Live 4-Gauge Simulator & VDO-Editor Curve Plotter**; hardware-proven **SW7300 Staging Generator** (with **both** D04/D06 factory ROM patches preserved in `100/100 B` + custom 16-bit endpoint, or all 4 needles; auto-calibrated from each cluster's own VDO factory stepper calibration `0x118/0x19C/0x155/0x0E0`, custom duration & 65C02 self-check). Always saves a new `.bin` copy. |
 
 Every action shows a step list with ✓/▶/✗, an overall progress bar and the full log. Every write must be
 confirmed by typing a word (`FLASHEN`, `EEPROM`, `EXPERTE`, …) – the words are the same in both languages.
@@ -115,13 +124,19 @@ The codebase is organized around decentralized ECU plugins and shared protocol m
 
 ```
 a2ecu/
+  cluster/
+    vdo_a2.py        # Audi A2 VDO 93C86 (2 KB) cluster analyzer, presets, scale editor & SW7300 patch guard
   ecu/
-    base.py          # Profile, Capabilities, EcuPlugin base class
+    base.py          # Profile (incl. experimental flag), Capabilities, AnlernConfig, EcuPlugin base class
     kwp.py           # Shared K-Line transport, KWP2000, Boot4MV --direkt & VAG KWP1281 service
-    sgo_bin.py       # Shared SGO <-> BIN unpacker & builder (with built-in 4MV & MED7 templates)
+    anlernen.py      # Decentralized Immo3 Channel 50 adaptation engine + SimKwp1281Wfs dry-run simulator
+    sgo_bin.py       # Shared SGO <-> BIN unpacker & builder (built-in 4MV, MED7 & ME7 templates)
     mv4/             # Magneti Marelli IAW 4MV (mv4.py, mv4chk.py, mv4eeprom.py, mv4kline_ee.py, mv4oneclick.py)
-    med7511/         # Bosch MED7.5.11 (med7511.py, med7511chk.py, med7511eeprom.py, med7511oneclick.py)
-    me7/             # Bosch ME7.1.1 reference (me7.py, me7chk.py)
+    med7511/         # Bosch MED7.5.11 (med7511.py, med7511chk.py, med7511eeprom.py, med7511eehelper.py, med7511oneclick.py)
+    me7/             # Bosch ME7.1.1 [EXPERIMENTAL] (me7.py, me7chk.py, me7eeprom.py, me7eehelper.py)
+    edc15p/          # Bosch EDC15P+ A2 TDI [EXPERIMENTAL] (edc15p.py, edc15ee.py, edc15chk.py)
+    edc15/           # Bosch EDC15V/VM+ [EXPERIMENTAL] (edc15.py)
+    edc16/           # Bosch EDC16U1/U31/U34 [EXPERIMENTAL] (edc16.py, edc16ee.py, edc16chk.py)
   gui/               # Capability-driven modular Tk/ttk UI (app.py, dialogs.py, tab_*.py)
 ```
 
@@ -131,13 +146,15 @@ The same file (or `python3 a2tool.py` from source) is the command line tool. Com
 
 | Command | Meaning |
 |---|---|
-| `geraet anlegen NAME --profil med7\|4mv` | create an ECU (workshop folder) |
+| `geraet anlegen NAME --profil 4mv\|med7\|edc15p\|edc15\|edc16\|me7` | create an ECU (workshop folder) |
 | `import NAME FILE` | import a dump/SGO/EEPROM as read-only original |
 | `diag ident\|fehler\|loeschen\|eeprom NAME --port P` | identification / read faults / clear faults / read EEPROM (MED7 & 4MV) |
 | `diag messen\|codieren\|anpassen NAME --port P ...` | VAG KWP1281 service: measuring blocks, coding, adaptation (e.g. `--kanal 50 --wert PIN`) |
 | `diag baudsuche NAME --port P [--bereich 8600:11400:200]` | find the K-Line baud rates (KWP1281 and KWP2000) |
+| `anlernen status\|starten NAME --fahrzeug-pin PIN [--modus virgin\|gebraucht] [--basis-eeprom FILE] [--trocken]` | guided Immo3 Channel 50 adaptation (or `python3 -m a2ecu.ecu.anlernen`) |
+| `tacho info\|umbauen IN.bin [OUT.bin] [--drehzahl ...] [--tank ...] [--tacho ...] [--staging]` | offline Audi A2 VDO 93C86 cluster analyzer & converter |
 | `obd lesen NAME --port P [--direkt] [--abschluss-erzwingen]` | read the flash via OBD (`--direkt` for 4MV on bench) |
-| `obd eeprom-schreiben NAME --virgin\|--datei F\|--nur-wiederherstellen --port P` | **4MV:** write 95080 EEPROM (Virgin / 1024 B file) or 8 KB emergency restore over K-Line without opening |
+| `obd eeprom-schreiben NAME --virgin\|--datei F\|--nur-wiederherstellen --port P` | **4MV / MED7 / ME7 (ST10):** write EEPROM (Virgin or full file) or restore flash over K-Line without opening |
 | `obd boot-schreiben NAME --bin FILE.bin [--nur-boot] --port P` | **4MV Expert+:** write full 512 KB BIN incl. Sector 0 bootloader (e.g. AUA ↔ BBY, requires `BOOTLOADER` confirmation) |
 | `stand neu NAME VERSION --basis o1 --patch 0x810B7C=0x34,0x36` | new version with patches |
 | `stand korrigieren NAME VERSION` | fix checksums into a new version |

@@ -18,15 +18,38 @@ class Capabilities:
     bootmode_flash: bool = False
     bootmode_eeprom: bool = False
     eeprom_obd_read: bool = False
+    eeprom_kline_write: bool = False    # EEPROM ueber K-Line schreiben ohne Oeffnen (4MV 8-KB / MED7 64-KB Helfer)
     eeprom_virgin: bool = False
     eeprom_virgin_write_via: str = ""   # z.B. "bootmode" (MED7) oder "programmer" (4MV)
     eeprom_fgn: bool = False
     eeprom_status_edit: bool = False
     bench_direct: bool = False          # 4MV: Boot4MV-Direkteinstieg beim Einschalten (--direkt)
     kwp1281_diag: bool = True           # Ident, Fehlerspeicher, Messwerte, Login, Codierung, Anpassung
+    wfs_anlernen: bool = False          # Automatisches WFS3-Anlernen ueber KWP1281 Kanal 50
     sgo_builtin: bool = False           # eingebaute SGO-Vorlage ohne Beispiel-SGO vorhanden
     chip_erase: bool = False
     abschluss_c5: bool = False
+
+
+@dataclass(frozen=True)
+class AnlernConfig:
+    """Dezentrale Steuergeraete-Parameter fuer das WFS3-Anlernen (KWP1281 Kanal 50).
+
+    Jedes ECU-Modul (mv4/mv4.py, med7511/med7511.py, me7/me7.py, ...) hinterlegt hier
+    seine eigenen Adressen, Baudraten, Messwertbloecke und Login-Regeln.
+    """
+    unterstuetzt: bool = False
+    adresse: int = 0x01                        # KWP1281-Zieladresse (0x01 = Motorsteuergeraet)
+    kwp1281_bauds: tuple = (10400, 9800, 9600) # K-Line-Baudraten fuer KWP1281-Slow-Init
+    kanal_wfs: int = 50                        # Anpassungskanal fuer WFS3-Schluessel/FIN-Uebernahme
+    kanal_lesewert_erwartet: int = 32000       # Ueblicher Lesewert auf Kanal 50 vor Anpassung
+    mwb_ident: int = 81                        # Messwertblock fuer FIN + WFS-Kennung (ASCII 0x3F)
+    mwb_wfs_status: int = 0                    # Messwertblock fuer WFS-Status (91 bei Bosch, 0 = keiner)
+    braucht_login_bei_gebraucht: bool = True   # Gebrauchtes STG: Login (0x2B) mit Spender-PIN noetig
+    braucht_login_bei_virgin: bool = False     # Virgin-STG: direkt Kanal 50 ohne Login
+    wsc_standard: int = 12345                  # Standard-Werkstattcode fuer 0x2B / 0x2A
+    zuendung_pause_s: int = 60                 # Empfohlene Pause Zuendung AUS nach Kanal 50
+    hinweis: str = ""
 
 
 @dataclass(frozen=True)
@@ -63,7 +86,10 @@ class Profile:
     bootloader_kennung: bytes = b""
     login_verbot_bit: int = 0
     sektoren_obd: tuple = ()
+    experimental: bool = False         # True = noch nicht am echten Steuergeraet getestet (GUI-Badge!)
+    experimental_note: str = ""        # kurzer Hinweis fuer das GUI-Badge
     caps: Capabilities = field(default_factory=Capabilities)
+    anlernen: AnlernConfig = field(default_factory=AnlernConfig)
     notes: list = field(default_factory=list)
 
 
@@ -93,3 +119,6 @@ class EcuPlugin:
 
     def virgin_eeprom(self, img: bytes, **kwargs):
         raise ValueError(f"{self.key}: kein Auslieferungszustand (Virgin) implementiert")
+
+    def anlern_config(self) -> AnlernConfig:
+        return self.profile.anlernen

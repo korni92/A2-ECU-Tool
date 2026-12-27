@@ -307,6 +307,9 @@ class SimBosch(_SimBase):
             return False
         if start <= self.erase_range[0] - 1:            # Bootbereich: nie
             return False
+        if self.erase_range[0] == b:                    # ST10 ME7.1.1: gesamter externer 1-MB-Flash 0x800000-0x8FFFFF loeschbar
+            self.mem[start - b:end - b + 1] = b"\xff" * (end - start + 1)
+            return True
         if 0x810000 <= start and end <= 0x81FFFF:       # Datensektor mit Sicherung (Code 0x68DC/0x69A4)
             ka, ke = self.KEEP[0] - b, self.KEEP[1] - b + 1
             ba, be = self.BACKUP[0] - b, self.BACKUP[1] - b + 1

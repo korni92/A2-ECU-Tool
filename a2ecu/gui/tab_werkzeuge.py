@@ -144,7 +144,8 @@ def _lade_bild(app, path, prof_wahl="auto"):
     if p.key == "4mv" and b"AMERLL IoBtoM4" in raw:
         raw = bytes(b for i in range(0, len(raw), 2) for b in (raw[i + 1], raw[i]))
         app.log("  Hinweis: 16-Bit wortgetauschtes 4MV-Leseformat erkannt und gedreht", "warn")
-    if len(raw) != p.image_size:
+    valid_sizes = (0x100000, 0x200000) if p.key == "edc16" else (p.image_size,)
+    if len(raw) not in valid_sizes:
         raise ValueError(f"Datei hat {len(raw)} Byte, {p.key} erwartet {p.image_size} Byte")
     return p, raw, False
 
@@ -325,13 +326,30 @@ def wkz_ee_anzeigen(app):
             img = f.read()
         app.log(f"== EEPROM: {os.path.basename(path)} ({len(img)} Byte) ==", "cmd")
         if len(img) == eeprom.MV4_SIZE:
-            for ln in eeprom.mv4_bericht(img):
+            if eeprom.ist_me7_eeprom(img):
+                for ln in eeprom.me7_bericht(img):
+                    app.log("  " + ln)
+            else:
+                for ln in eeprom.mv4_bericht(img):
+                    app.log("  " + ln)
+        elif len(img) == 2048 and eeprom.ist_me7_eeprom(img):
+            for ln in eeprom.me7_bericht(img):
+                app.log("  " + ln)
+        elif len(img) == eeprom.EDC16_EE_SIZE:
+            for ln in eeprom.edc16_bericht(img):
                 app.log("  " + ln)
         elif len(img) == eeprom.SIZE:
-            for ln in eeprom.med7_bericht(img):
-                app.log("  " + ln)
+            if eeprom.ist_edc15_24c04(img):
+                for ln in eeprom.edc15_bericht(img):
+                    app.log("  " + ln)
+            else:
+                for ln in eeprom.med7_bericht(img):
+                    app.log("  " + ln)
         else:
-            raise ValueError(f"Unerwartete Groesse {len(img)} Byte (erwartet 512 B MED7 oder 1024 B 4MV)")
+            raise ValueError(
+                f"Unerwartete Groesse {len(img)} Byte "
+                "(erwartet 512 B MED7/EDC15, 1024 B 4MV/ME7-95P08, 2048 B ME7-95160 oder 4096 B EDC16)"
+            )
     except Exception as e:
         mb.showerror("EEPROM anzeigen", str(e), parent=app)
 
@@ -345,15 +363,37 @@ def wkz_ee_virgin(app):
         with open(path, "rb") as f:
             img = f.read()
         if len(img) == eeprom.MV4_SIZE:
-            neu, diff = eeprom.mv4_virgin(img)
-            bericht = eeprom.mv4_bericht(neu)
-            hinweis = "4MV (95080): Schreiben erfordert externen SPI-Programmer (z.B. CH341A/TL866)."
+            if eeprom.ist_me7_eeprom(img):
+                neu, diff = eeprom.me7_virgin(img)
+                bericht = eeprom.me7_bericht(neu)
+                hinweis = "[EXPERIMENTELL] ME7.1.1 (95P08): per ST10-K-Line-Helfer oder Bootmode/Programmer schreibbar."
+            else:
+                neu, diff = eeprom.mv4_virgin(img)
+                bericht = eeprom.mv4_bericht(neu)
+                hinweis = "4MV (95080): kann im Reiter 'Flashen' direkt per K-Line (8-KB-Helfer) geschrieben werden."
+        elif len(img) == 2048 and eeprom.ist_me7_eeprom(img):
+            neu, diff = eeprom.me7_virgin(img)
+            bericht = eeprom.me7_bericht(neu)
+            hinweis = "[EXPERIMENTELL] ME7.1.1 (ST95160): per ST10-K-Line-Helfer oder Bootmode/Programmer schreibbar."
+        elif len(img) == eeprom.EDC16_EE_SIZE:
+            raise ValueError(
+                "EDC16 ST95320 (4 KB) Auslieferungszustand (Virgin) ist noch gesperrt [EXPERIMENTELL] - "
+                "wird erst nach Verifikation an einem echten EDC16-Dump freigeschaltet."
+            )
         elif len(img) == eeprom.SIZE:
+            if eeprom.ist_edc15_24c04(img):
+                raise ValueError(
+                    "EDC15 / EDC15P+ 24C04 (512 B) Auslieferungszustand (Virgin) ist noch gesperrt [EXPERIMENTELL] - "
+                    "wird erst nach Verifikation an einem echten EDC15-Testdump freigeschaltet."
+                )
             neu, diff = eeprom.med7_virgin(img, reset_flash_status=bool(app.wkz_ee_flreset.get()))
             bericht = eeprom.med7_bericht(neu)
             hinweis = "MED7.5.11 (95040): kann direkt per Bootmode (Bootmode: EEPROM schreiben ...) eingespielt werden."
         else:
-            raise ValueError(f"Unerwartete Groesse {len(img)} Byte (erwartet 512 B MED7 oder 1024 B 4MV)")
+            raise ValueError(
+                f"Unerwartete Groesse {len(img)} Byte "
+                "(erwartet 512 B MED7/EDC15, 1024 B 4MV oder 4096 B EDC16)"
+            )
         stem, ext = os.path.splitext(os.path.basename(path))
         dst = ask_save(parent=app, title="Virgin-EEPROM als neue Datei speichern",
                        initialfile=f"{stem}_virgin{ext or '.bin'}", defaultextension=".bin",

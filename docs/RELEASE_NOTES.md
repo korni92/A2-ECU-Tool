@@ -1,4 +1,21 @@
-### unreleased
+### unreleased (v2 / 0.2.0-dev)
+- **Modular v2 architecture & GUI** (`a2ecu/ecu/` plugins, `a2ecu/gui/` tabs, `a2ecu/cluster/`): clean per-ECU modules, `[EXPERIMENTAL]` badges for hardware-untested profiles, and full DE/EN localization.
+- **Magneti Marelli 4MV (A2 1.4 BBY) – proven on real hardware:**
+  - OBD flash read (`--direkt` and normal KWP1281→KWP2000), SGO flashing (496 KB `GM 5159 → CA 5949`), all 3 checksums verified on hardware (`036906034CA 5950`, zero ROM/checksum DTCs), Sector 0 bootloader restore (`--sektor0`).
+  - OBD EEPROM read (`0x2C/0x21`, 918 B RAM shadow) and **K-Line 95080 EEPROM write without opening** (8 KB helper, Virgin & full dump, proven on hardware).
+  - KWP1281 diagnostics fixed & proven on hardware (`diag messen`, `diag anpassen`).
+  - `036906034CA_5949.a2l` map definitions added under `docs/`.
+- **Guided Immo3 Adaptation (KWP1281 Channel 50)** (`a2ecu/ecu/anlernen.py`, GUI tab *WFS3 Anlernen*): supports Virgin and donor ECUs (`4MV`, `MED7.5.11`, `EDC15P+`, `EDC15`, `ME7`) with offline vehicle basis EEPROM import (VDO cluster 93C86 or ECU EEPROM) and dry-run simulator.
+- **MED7.5.11 & ME7.1.1 (ST10) K-Line EEPROM writing without opening:** C167 3-sector helper (`95040`) and ST10 2-sector helper (`95P08/95160`, incl. WFS4a MAC+CS+PIN Virgin), verified with full CPU + SPI-EEPROM self-checks.
+- **Experimental Diesel/V6 profiles (`[EXPERIMENTAL]`):** `edc15p` (A2 TDI `ANY/AMF/BHC/ATL`), `edc15`, `edc16`, `me7` (ST10 `022906032LP`).
+- **Audi A2 VDO Cluster (`8Z0 920` D03–D06, `93C86` 2 KB)** (`a2ecu/cluster/vdo_a2.py`, GUI tab *VDO Tacho (93C86)* & live simulator `tacho_sim.py`):
+  - Read-only display of part number/SW, VIN, Immo3-ID, **Mode 4/6 Immo status** (`0x7AB–0x7AD`), PIN/SKC, **8-word 2-km mileage** (`0x042–0x051`) & `0x32A` patch slot.
+  - Verified 1-click conversions: Petrol/FSI ↔ Diesel RPM, 34 L old ↔ 34 L 1.2 TDI inv. ↔ 42 L new inv. fuel curve, 240/200/150 mph speedo, 60–120 °C coolant temp plateau ↔ true linear, plus manual curve editors.
+  - **Live 4-Gauge Cluster Simulator & VDO-Editor Curve Plotter** (original dashed vs. modified solid).
+  - **SW7300 Staging Generator (hardware-proven on real Audi A2 petrol & diesel FIS clusters):**
+    - *With factory patches (`kompakt`):* preserves **both** D04/D06 factory ROM patches in exact `100/100 B` (`0x6F51` opcode hook + ROM `$12E1` timer), freely editable **16-bit endpoint** (auto-calibrated per dump from VDO factory stepper calibration `0x118`/`0x0E0`), writes all 4 bytes (`$12D6/$12D7/$12DC/$12DD`) cleanly to target / `0x0000` (no idle-RPM overshoot or 200–300 /min hang on quick restart).
+    - *Without factory patches (`alle4`):* 4 freely editable 16-bit endpoints (`RPM, Tank, Temp, Tacho`), auto-calibrated per dump.
+    - Freely editable duration (`0.32–1.92 s`) and built-in 65C02 instruction-level self-check.
 - **4MV: login lock handled** – after an earlier wrong key the Boot4MV bootloader answers `27 01` with
   `7F 27 37` and restarts the lock on every attempt. The tool now waits for the lock to run out (checked with
   `1A 9C`, session kept with `3E`) and only then logs in; it also stops before the login if the bootloader is

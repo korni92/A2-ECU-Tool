@@ -1,4 +1,13 @@
-"""Einheitliche EEPROM-Fassade -> delegiert an a2ecu/ecu/{mv4,med7511}/*eeprom.py."""
+"""Einheitliche EEPROM-Fassade -> delegiert an a2ecu/ecu/{mv4,med7511,me7,edc15p,edc16}/*ee*.py."""
+from a2ecu.ecu.edc15p.edc15ee import (
+    EDC15_EE_SIZE, edc15_auswerten, edc15_bericht, ist_edc15_24c04,
+)
+from a2ecu.ecu.edc16.edc16ee import (
+    EDC16_EE_SIZE, edc16_auswerten, edc16_bericht,
+)
+from a2ecu.ecu.me7.me7eeprom import (
+    ME7_EE_SIZES, ist_me7_eeprom, me7_auswerten, me7_bericht, me7_virgin,
+)
 from a2ecu.ecu.med7511.med7511eeprom import (
     FGN_MUSTER, FGN_TEILE, IMMO_TEILE, MED7_WFS_STATUS_TEXT,
     OFF_FLAGS, OFF_LOGINS, OFF_PROG, SIZE, STATUS_SEITEN,

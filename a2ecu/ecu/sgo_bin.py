@@ -380,6 +380,15 @@ EINGEBAUT = {
         sa2=bytes.fromhex("6805814a05875fbd5dbd494c"),      # 5 Runden, Konstante 0x5FBD5DBD
         fmt=0x11,
     ),
+    "me7": dict(
+        # Bosch ME7.1.1 (022906032LP ST10F275: SA2-Konstante 0x5FBD5DBD bei 0x00CEB4 bestaetigt, Format 0x11)
+        baud=bytes.fromhex("03000000cecfd3cb00000000000000a028000014cecdca000000000000000048e8010087cdcbc6d3c9"
+                           "00000000000000cf0300a7" + "00" * 32),
+        rei=bytes.fromhex("01000000020000000300000000000000" + "00" * 16),
+        acp=bytes.fromhex("0028020800"),
+        sa2=bytes.fromhex("6805814a05875fbd5dbd494c"),
+        fmt=0x11,
+    ),
     "4mv": dict(
         # Exakte Kopf-Parameter aus originaler 4MV-SGO (036906034CA_5949.sgo): 10400 Baud (0x28A0), 84 Byte
         baud=bytes.fromhex("01000000cecfd3cb00000000000000a028000014" + "00" * 64),
