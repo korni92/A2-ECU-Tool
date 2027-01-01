@@ -360,3 +360,121 @@ Verified across **8 real A2 VDO EEPROM dumps** (`900 N`, `900 T`, `930 P`, `931 
 | Boot mode flash + EEPROM | **proven** | – (not needed) | C167 boot mode (EDC15/ME7 C167); BDM (EDC16) |
 
 Every request and response of every run is in `werkstatt/<ECU>/protokoll/*.jsonl`.
+
+---
+
+## Audi A2 VDO SW7300 Instrument Cluster & FIS Coprocessor (Micronas CDC3207G)
+
+Verified directly against 7 real Audi A2 VDO 93C86 dumps (`8Z0 920 900 N/T`, `930 P`, `931 B/D/G`, `950 J`, SW `D04–D06`) and the 192 KB mask-ROM dump `8Z0 920 931 G` (SW 73.00, 65C02 core + 6 hardware ROM patch cells).
+
+### 1. Complete 93C86 EEPROM Map (`0x000–0x7FF`, 2048 Bytes, 16-bit Little-Endian)
+
+| Offset | Size | Content & Format | Access / Notes |
+|---|---|---|---|
+| `0x020–0x021` | 2 B | **VCDS Coding** (`U16 LE`, 5-digit decimal: e.g. `08084` FSI, `10084` 1.4, `02070` 1.2 TDI, `16060` 1.4 TDI) | Selects active W-value pair (`0x0B5/B9/BD`) |
+| `0x027` | 1 B | **Small-FIS consumption / BC flag:** `0x34` = small FIS without `L/100 km`, `0x35` (Bit 0 = `1`) = enables `L/100 km` line under outside temp (`900 M` D06) / full FIS | Editable (`set_kleines_fis_verbrauch`) |
+| `0x042–0x051` | 16 B | **Odometer (`km`):** 8 × inverted `U16 LE` (`~w`), 16 km/step, 2 km fine resolution across the 8 words | **Read-only** in A2-ECU-Tool |
+| `0x092–0x093` | 2 B | Engine variant / coding auxiliary word (`00 00` on TDI `931 B`) | Modified on Petrol ↔ Diesel conversion |
+| `0x0B0` | 1 B | **Calibration block checksum:** `(~sum(eeprom[0x0B1:0x105])) & 0xFF` (84 B, 100 % verified across all 7 real A2 dumps!) | Auto-updated on W-value & speedo edits |
+| `0x0B1–0x0C0` | 16 B | **W-value & pointer K-value (pulses/km):** 4 pairs `(W, Pointer)` as `U16 LE`. Audi A2 factory pairs @ `0x0B5–0x0C0`: `(3673, 3619)`, `(3729, 3674)`, `(3857, 3800)` | Editable via `set_w_wert()` (2000..9999, ±5 % pointer) |
+| `0x0C4–0x0D3` | 16 B | **Speedometer X-axis:** 8 × `U16 LE` in `1/16 km/h` (point 0 = `0`, points 1–7 @ `0x0C6–0x0D3`, e.g. `240 km/h` EU / `200 km/h` 1.2 TDI / `150 mph` UK) | Preset & manual editor |
+| `0x0D4–0x0E3` | 16 B | **Speedometer Y-axis:** 8 × `U16 LE` stepper steps. **`0x0E0` (`steps_8[6]`)** = printed dial end (`240/200/150`, e.g. `3994–4015`), **`0x0E2` (`steps_8[7]`)** = EU lead end (~`4120–4140`) | Individually factory-calibrated per cluster! |
+| `0x108` | 1 B | **Engine type flag:** `0x01` = Petrol, `0x03` = Diesel | Petrol ↔ Diesel preset |
+| `0x10C` | 1 B | **Tachometer ID byte:** `0x20` = Petrol, `0x1E` = Diesel | Petrol ↔ Diesel preset |
+| `0x10E–0x111` | 4 B | **Tachometer X-axis:** 2 × `U16 LE` RPM breakpoints (`TDI: 2975/4955`, `1.4: 3966/6935`, `1.6 FSI: 3966/7925`) | Petrol ↔ Diesel preset |
+| `0x112–0x119` | 8 B | **Tachometer Y-axis:** 4 × `U16 LE` stepper steps (`0x112–0x117` curve points, **`0x118`** = individual dial end, e.g. `3988–4012`) | Individually factory-calibrated per cluster |
+| `0x126–0x13D` | 24 B | **Coolant sensor curve:** `0x126–0x131` (6 × `U16 LE` ADC) → `0x132–0x13D` (6 × `U16 LE` `°C × 8`); plus FSI special bytes `0x12A–0x12B`, `0x136`, `0x145` (`FSI: E4 00 / 98 / 98`, else `28 01 / 20 / 20`) | Read/preset |
+| `0x13F–0x14A` | 12 B | **Coolant display X-axis:** 6 × `U16 LE` in `°C × 8` (`30, 60, 80, 100/115, 122, 130 °C` OEM plateau; `30, 60, 75, 90, 105, 120 °C` linear) | Plateau ↔ Linear preset & manual editor |
+| `0x14B–0x156` | 12 B | **Coolant display Y-axis:** 6 × `U16 LE` stepper steps (**`0x155`** = individual `120 °C` hot end, e.g. `1447–1482`) | Individually factory-calibrated per cluster |
+| `0x158–0x15B` | 4 B | **Fuel tank volume / reserve constants:** `34 L: 20 14 00 1C`, `42 L: 20 28 00 30` | Tank preset |
+| `0x15E–0x16D` | 16 B | **Fuel sender ADC / Ohm breakpoints:** 8 × `U16 LE` | Tank preset & manual editor |
+| `0x16E–0x17D` | 16 B | **Fuel sender → volume (`1/8 L`):** 8 × `U16 LE` (MJ00–02 `34 L` rising `0..160`; MJ03+ `42 L` & `1.2 TDI 34 L` inverted/falling `336..0` / `160..0`) | Tank preset & manual editor |
+| `0x180–0x18F` | 16 B | **Fuel volume (`1/8 L`) → gauge X-axis:** 8 × `U16 LE` (`34 L: 0..160`, `42 L: 0..336`) | Tank preset & manual editor |
+| `0x190–0x19F` | 16 B | **Fuel gauge Y-axis:** 8 × `U16 LE` stepper steps (**`0x19C`** = individual `Full` end, e.g. `1463–1501`) | Individually factory-calibrated per cluster |
+| `0x1D4–0x1D5` | 2 B | **Configuration word / Radio clock (Funkuhr):** Bit 5 (`0x20`) in `0x1D4` enables the DCF77 radio clock software (`0x42` off → `0x62` on; requires receiver hardware) | Editable (`set_funkuhr`) |
+| `0x1DE` | 1 B | **VCDS Adaptation Channel 19 (`?xxxx`):** copied to RAM `$0862`. Bits 6 (`0x40`) and 3 (`0x08`) are **completely unused** in the entire 192 KB A2 ROM → used for live VCDS switching (`0xxxx` Off / `1xxxx` 2-needle / `2xxxx` 4-needle / `3xxxx` 4-needle + illumination) | Editable (`set_kanal19_mode`) |
+| `0x32A–0x585` | 604 B | **SW7300 Dual-Block ROM-Patch Window** (`B1:$AF5D–$B1BF`, ROM payload limit `0x0254` = 596 B → RAM `$1061–$12BC`, right below `$12BD/$12BE` status flags). See Section 2 below! | **Block 1** = FIS Coprocessor patch (`0x32A–0x343`, 26 B on D04/D06); **Block 2** = Main MCU patch (`0x344–0x585`, up to 578 B) |
+| `0x38E–0x681` | 756 B | Identical across all 7 verified A2 dumps (D04–D06, Petrol/Diesel, FIS/no-FIS); `0x360–0x585` is freely usable by Block 2 up to `0x585`, while `0x586–0x681` stays untouched | Keep `0x586+` untouched |
+| `0x682–0x70F` | 142 B | Cluster-specific counters, service/adaptation & runtime data | Untouched |
+| `0x718–0x724` | 13 B | **Part number + SW version** (ASCII without `920`, e.g. `8Z0931G W1D04`) | Read-only |
+| `0x726–0x74F` | 42 B | **Immo3-ID** (`AUZ7Z0…`, 3 × 14 bytes identical) | **Read-only** |
+| `0x750–0x7AA` | 91 B | **Immo3 key table & key count** | **Read-only** |
+| `0x7AB–0x7AD` | 3 B | **Immo3 status mode** (3 × identical byte, 11 B before VIN: `0x04` = New / Mode 4, `0x06` = Adapted / Mode 6) | **Read-only** |
+| `0x7B6–0x7C6` | 17 B | **VIN (`FIN`, 17 ASCII chars)** | **Read-only** |
+| `0x7E2–0x7E7` | 6 B | **WFS3 PIN / SKC (Login):** 3 × `U16 LE` identical (e.g. `0D 09` = `02317`) | **Read-only** |
+
+### 2. Dual-Block SW7300 ROM-Patch Engine (`0x32A–0x585` → RAM `$1061–$12BC`)
+
+Disassembly of Bank 1 (`$AF5D–$B1BF`) proved that `0x32A` is **not** a single flat buffer, but a **two-block container** serving **both** 65C02 MCUs inside the cluster:
+
+1. **Block 1 — FIS Coprocessor Patch (starts at `0x32A`, loaded into RAM `$1061–$112C`):**
+   - Bank 1 `$AF5D` reads the 4-byte header from EEPROM `0x32A` (word addr `0x0195`) into `$1061–$1064`, validates/loads Block 1 via `$B0AB` into `$1065–$112C` (max. 200 B), and **`$B028` transmits it over UART0 to the FIS Coprocessor via `obj 0x51` (4 B header) + `obj 0x52–0x5B` (up to `10 × 20 B`)**!
+   - On all A2 `D04/D06` dumps (`931G`, `930P`, `931D`, `931B`, `900T`), Block 1 (`0x32A–0x343`, 26 B) contains **Factory Patch 1** — genuine **65C02 code** proving that the FIS Coprocessor itself is also a 65C02 Micronas MCU with the identical SW7300 ROM-patch engine:
+     ```
+     C9 0E 08 00  AD AA 02 29 1B 4C DD 85  00 85 DA 4C  00 85 DB DC  00 85 DC 11  00 0F
+     -> FIS ROM 0x00:85DA patched to JMP $11DC: LDA $02AA; AND #$1B; JMP $85DD (3 cells)
+     ```
+   - On `D05` clusters without FIS (`900N`, `950J`), `0x32A–0x32D` is `00 00 00 00` (empty Block 1, length 0).
+2. **Block 2 — Main MCU (`CDC3207G`) Patch (starts immediately after Block 1: `0x344` on D04/D06, or `0x32E` if Block 1 is empty):**
+   - Loaded into Main MCU RAM starting at `$1061 + len(Block 1)` (`$107B` on D04/D06, `$1065` without Block 1), up to `0x585` (`$12BC`).
+   - Bank 1 `$B052` programs up to **6 hardware ROM-patch comparator cells** via `$1E66/$1E68/$1E69` (each cell replaces 1 single byte in mask ROM!).
+   - On `D04/D06`, Block 2 (`0x344–0x35F`, 28 B) contains **Factory Patch 2** (`3 cells`: `0x00:8EC0 -> JMP $107F`: `STZ $0CA7; LDA #$03; TSB $0CA8; RTS`).
+   - **Record binary format (identical for Block 1 & Block 2):**
+     `[B0: checksum] [B1: (num_cells << 2) | 2] [code_len_lo] [code_len_hi] [code (even len)] [num_cells × (bank, addr_hi, addr_lo, val)] [enable_mask_hi] [enable_mask_lo]`,
+     where `B0 = sum(bytes[1:]) & 0xFF` (XOR `0xFF` if equal to `B1`) and `enable_mask = (1 << (num_cells + 1)) - 1` (`0x000F` for 3 cells, `0x003F` for 5 cells, `0x007F` for 6 cells, written to `$1E69/$1E68` by `B1:$B09A`).
+   - **Native FIS Text Pipe via Block 1 + `obj 0x5B` (`Main MCU $1119–$112C` → `FIS Coprocessor $1290–$12A3`):**
+     - `obj 0x5B` (the last 20-byte chunk of the FIS patch transfer) acts as a native UART0 text tunnel (`LDA #$5B; JSR $37BD`) supporting both **1-line overlays** (`~C<8 chars>\0` @ `$1119–$1123`: `FIS unten`, `FIS oben`, `Kleines FIS`) and **2-line custom Bordcomputer pages** (`~P0208<10 chars>\0` @ `$1119–$1129` + Y-coord `$112B` = `0x33` top / `0x3F` bottom + BC page `$112C` = `5..7` behind OEM BC pages `0..4`, flipped with the wiper stalk `$023B`!).
+     - Supported Block-1 variants: **`931 B / G / D / P` (D04)** (preserves Factory Patch 1 `B0:$85DA`), **`930 N` (D06)** (preserves `930 N` Factory Patch 1 `B0:$DAA8/$D97E`), and **`900 M` (D06)** (`B3:$5BDE=00` + optional `B1:$83C7=$1263` for `L/100 km` redraw). All preserve red/yellow FIS warning priority.
+   - **1-Cell High-Byte Hooks in `vdo_a2_patcher.py`** (keeping all 3 cells of Factory Patch 2 intact → max. `6/6` hardware cells!):
+     - `0x7297 -> 0x11` (**1 cell**): `JSR $7733` → `JSR $1133` (4-needle staging, Kanal 19, end pause, Oil temp on coolant needle)
+     - `0xA6AF -> 0x11` (**1 cell**): `JSR $AA4B` → `JSR $114B` (Trip-LCD / FIS text / 2-line BC pages, illumination/fade/warmup/shift-light, GRA `tgr:` MFA `$0C8C/$0C87`, indicator-lamp sweep via IPC `ch=2 cmd=0x0F [0x95, 0xFF, 0xFF]`, or FIS-RPC-Probe)
+     - `0x4004 -> 0x70 / 0xB1` (**1 cell, optional**): remaps unused AWD CAN-Slot 11 (`0x58`) to `0x380` IAT (`0x70`) or `0x588` Boost (`0xB1`).
+
+### 3. Stepper Calibration, Motor Ordering & Verified Main-MCU RAM / FullCAN Map
+
+- **Stepper hardware register order (`$12D6–$12DD`, 4 × `U16 LE`, ROM `$7743` adds `+0x15` = +21 zero offset):**
+  - Motor 0 (`$12D6`): **RPM** (factory dial end @ EEPROM `0x118`, e.g. `3988–4012`)
+  - Motor 1 (`$12D8`): **Fuel** (factory dial end @ EEPROM `0x19C`, e.g. `1463–1501`)
+  - Motor 2 (`$12DA`): **Coolant temp** (factory dial end @ EEPROM `0x155`, e.g. `1447–1482`)
+  - Motor 3 (`$12DC`): **Speed** (factory printed dial end @ EEPROM `0x0E0`, e.g. `3988–4015`; `0x0E2` lies ~10 km/h past dial end due to EU speedometer lead).
+- **Kl.15-ON restart safety (`$12E1`):** ROM `$7140/$7180` loads `$12E1 = 0x1E` (30 ticks) on every Kl.15 transition (`0 -> 1`). Using `$12E1` prevents needle overshoot during fast S-contact engine restarts.
+- **Verified Main-MCU RAM & FullCAN Mailboxes:**
+  - `$63` Bit 6 (`$40`): Kl.15 ignition ON; `$0287` Bit 2 (`$04`): trip-reset button
+  - `$9C/$9D/$9E/$9F`: 4-digit right trip 7-segment LCD (`0–9`, `A`=blank, `B`=`-`, `C`=`A`, `D`=`E`, `E`=`F`, `F`=`P`, `$9F` Bit 2 = decimal point)
+  - `$0862`: VCDS Channel 19 mirror (from EEPROM `0x01DE`)
+  - `$0CD4/$1F50` & `$0CD6/$1F51`: pointer & dial backlight PWM (OEM dimmer Kl.58d `$0F83` / `$0CD6` always takes priority)
+  - `$0CD8`: oil temp (`raw - 60 °C`); `$0AEE`: real coolant temp (`raw × 0.75 - 48 °C`, CAN `0x288` B1); `$0A9F` bits 0–6: fuel liters; `$0C85`/`$0F16`: outside temp (`raw / 2 - 50.0 °C`, FIS max `+77.5 °C`)
+  - **FullCAN Mailboxes (ROM `B1:$0196` loads `$3FF9..$4007` in reverse order `$0A1C = 16 - $0A1B` into `$1B20..$1BD0`):**
+    - Mailbox `$1B30` (`CAN 0x280`, `mMotor_1`): data `$1B36–$1B3D` → **`$1B3B`** = Byte 5 pedal position (`raw × 100 / 250 %`)
+    - Mailbox `$1B40` (`CAN 0x288`, `mMotor_2`): data `$1B46–$1B4D` → **`$1B4A`** = Byte 4 `MO2_GRA_Soll` (`raw × 1.28125 km/h`), plus `$0AEF`/`$1B48` Bits 6–7 (`MO2_Sta_GRA`) & `$0AFF` Bit 4 (`0x10`) timeout flag!
+  - `$0C8C/$0C8D` + `$0C87` Bit 1 (`0x02`): native FIS MFA numeric speed & `km/h` unit flag (used by `tgr:` for native GRA speed in full FIS with 0 extra ROM cells; fallback `JMP $A406` restores outside temp `$0C85`)
+  - `$4D/$4E`: 16-bit cumulative fuel consumption counter (delta over 147 ticks ≈ 1.15 s divided by 32 yields `0.0–25.4 l/h`)
+  - `$0AF1`: engine load (`%`, CAN `0x280` B1); `$0AF3`: RPM high byte (`× 64 /min`); `$0328/$0338`: real/displayed speed (`× 1/16 km/h`)
+  - `$0AEB`: CAN-Slot 11 (after `0x4004` remap: IAT `0x380` or Boost `0x588`); `$0AFF`: CAN timeout flags.
+
+### 4. ROM Banking (`$1F0F`)
+
+| File Offset | Bank | CPU Address | Main Contents |
+|---|---|---|---|
+| `0x00000–0x07FFF` | 0 (fixed) | `$2000–$7FFF` | Stepper task (`$6F51`, `$7297`/`$7733`), UART0 ISR & IPC RPC TX/RX (`$38FA`, `$3D59`, `$3E92`), FullCAN RX (`$31F5`) |
+| `0x08000–0x0FFFF` | 1 | `$8000–$FFFF` | Dual-block EEPROM patch loader (`$AF5D–$B1BF`: Block 1 `0x32A` -> FIS `$1061`, Block 2 -> Main MCU + `$1E66/$1E68/$1E69` cells) |
+| `0x10000–0x17FFF` | 2 | `$8000–$FFFF` | FIS UART0 sync driver (`$A290–$A780`), 92-object table (`$D441`), VDO IPC RPC slave dispatcher (`$D9AD`), factory RPC caller (`$A7AD`) |
+| `0x18000–0x1FFFF` | 3 | `$8000–$FFFF` | KWP1281 diagnostic stack (no passthrough to UART0 / FIS IPC) |
+
+### 5. FIS Inter-Processor Link (Hardware UART0 `$1F64–$1F68`)
+
+- The Main MCU (`CDC3207G`) communicates with the separate FIS graphic coprocessor over dedicated hardware **UART0** (`$1F64–$1F68`, baud divisor `0x0019` active / `0x0AAB` standby). K-Line runs on separate timer-compare registers (`$1F6E/$1F72`).
+- **KWP1281 has zero passthrough** to UART0 / `$8C/$8D` — `kw1281test` can only read the Main MCU's RAM/ROM/EEPROM directly, never the FIS coprocessor.
+- **92-Object FIS Sync Table (`$D441`, 8 B/entry, queued via `JSR $37BD`):**
+  - **12 cyclic Main->FIS telemetry objects (`B2:$A290–$A780`):**
+    `0x20` (`$0EFF`, master flags), `0x24` (`$0F32`, chimes/events), `0x30` (`$0F55`, trip/status), `0x31` (`$0F5E`, speed `$0338/$0339` & MFA), `0x32` (`$0F67`, consumption/RPM), `0x33` (`$0F70`, clock/date/service), `0x34` (`$0F79`, gear/3L), `0x38` (`$0F1D`, MFA switches), `0x3B` (`$0F43`, check-control), `0x3C` (`$0F08`, fuel/range), `0x4C` (`$0FB0`, Comfort-CAN doors from `0x541/0x543/0x545`), `0x4F` (`$0F11`, outside temp at `$0F16` <- `$0C85`, `raw/2 - 50.0 °C`).
+  - **17 boot calibration objects (`B2:$C5EE–$C634`):** `0x40–0x50` (`$06EC`, `$0F8F`, `$09DA`, `$0705`, `$0858–$0937`).
+  - **FIS Coprocessor Patch Loader (`0x51–0x5B`, `$1061–$112C`):** Bank 1 `$AF5D` loads EEPROM `0x32A` Block 1 into `$1061–$112C`, and `$B028` forwards `obj 0x51` (4-byte header) + `obj 0x52–0x5B` (up to `10 × 20 B = 200 B`) over UART0 to the FIS coprocessor.
+  - **Radio/Navi 2×8 top-line ASCII text (`CAN 0x261/0x263/0x661` / 3LB):** None of the 92 Main-MCU UART0 objects carry ASCII text lines — the upper radio/navi text lines, pixel framebuffer, fonts, and warning icons are owned directly by the FIS coprocessor.
+
+### 6. VDO IPC RPC Engine (`$8C/$8D`) & Read-Only FIS Probe Patch
+
+- Asynchronous RPC descriptor (10 bytes, queued atomically into `$8C/$8D` with IRQ mask `$6B/$1F20 = $1B -> $1F`):
+  `+0 state (01=TX ready, 02=waiting RX, 04=OK, 05=ERR)`, `+1 err/NRC`, `+2 cmd (0x00..0x0F)`, `+3 chan (0x02 = FIS coprocessor, verified via B2:$A7AD)`, `+4 tx_len -> rx_len`, `+5 max_rx`, `+6..+7 tx_ptr`, `+8..+9 rx_ptr`.
+- Verified VDO IPC command table (`B2:$D9AD`): `0x00` Ident (TX 0 B -> 6 B), `0x04` ReadMem24 (`[len, bank, addr_hi, addr_lo]`), `0x08` ReadMem16 (`[len, addr_hi, addr_lo]`), `0x05/0x09` WriteMem, `0x0F` control/lamp test (`Sub 0x95`: TX `[0x95, lo, hi]` lights indicator-lamp bitmask during needle sweep via `JSR $6EB5`/`$6EAD`, TX `[0x95]` releases back to normal).
+- `vdo_a2_patcher.build_fis_rpc_probe_patch()` builds a 65C02-verified, strictly read-only SW7300 Block-2 probe (preserving both A2 factory ROM patches via 1-cell hook `0xA6AF -> 0x11`) that executes 4 probes on channel `0x02` (`cmd 0x00`, `cmd 0x04 @ $00:2000`, `cmd 0x04 @ $00:0000`, `cmd 0x08 @ $0000`) and stores the 68-byte result block at RAM `$1270–$12B3` (`"FIS"` + count + 4 × 16 B slots) for readout via `kw1281test /dev/ttyUSB0 10400 17 DumpMem 0x1270 68`.

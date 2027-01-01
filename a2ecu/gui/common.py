@@ -202,20 +202,30 @@ def check_range(profile, adr, n, boot_ok=False):
 # --------------------------------------------------------------------------- Basis-Dialoge
 
 class Dialog(tk.Toplevel):
-    def __init__(self, master, title):
+    def __init__(self, master, title, *, width=None, height=None, resizable=None):
         super().__init__(master)
         self.title(T(title))
         self.transient(master)
-        self.resizable(True, False)
+        if resizable is None:
+            self.resizable(True, bool(height))
+        elif isinstance(resizable, tuple):
+            self.resizable(bool(resizable[0]), bool(resizable[1]))
+        else:
+            self.resizable(bool(resizable), bool(resizable))
+        if width and height:
+            self.geometry(f"{int(width)}x{int(height)}")
+        pal = getattr(master, "palette", None)
+        if pal:
+            self.configure(bg=pal["bg"])
         self.result = None
-        self.body = ttk.Frame(self, padding=10)
+        self.body = ttk.Frame(self, padding=12)
         self.body.pack(fill="both", expand=True)
         self.bind("<Escape>", lambda e: self.destroy())
 
     def buttons(self, ok_text="OK"):
-        f = ttk.Frame(self, padding=(10, 0, 10, 10))
+        f = ttk.Frame(self, padding=(12, 0, 12, 12))
         f.pack(fill="x")
-        self.ok_btn = ttk.Button(f, text=ok_text, command=self.on_ok)
+        self.ok_btn = ttk.Button(f, text=ok_text, style="Accent.TButton", command=self.on_ok)
         self.ok_btn.pack(side="right")
         ttk.Button(f, text="Abbrechen", command=self.destroy).pack(side="right", padx=6)
 
@@ -253,9 +263,10 @@ class EnvDialog(Dialog):
                         ("wofuer", "gebraucht fuer", 200), ("abhilfe", "Abhilfe", 320)):
             tv.heading(c, text=t)
             tv.column(c, width=w, anchor="w")
-        tv.tag_configure("fehlt", foreground="red")
-        tv.tag_configure("warn", foreground="#b36b00")
-        tv.tag_configure("ok", foreground="green")
+        pal = getattr(master, "palette", None) or {"danger": "#ef4444", "warn": "#f59e0b", "ok": "#22c55e"}
+        tv.tag_configure("fehlt", foreground=pal["danger"])
+        tv.tag_configure("warn", foreground=pal["warn"])
+        tv.tag_configure("ok", foreground=pal["ok"])
         for p in pkt:
             tv.insert("", "end", text=T(p.name), values=(T(p.status), T(p.text), T(p.wofuer),
                                                          "" if p.status == "ok" else T(p.abhilfe)),
@@ -267,6 +278,26 @@ class EnvDialog(Dialog):
         f.pack(fill="x")
         ttk.Button(f, text="Schliessen", command=self.destroy).pack(side="right")
         uebersetze(self)
+
+
+def btn_icon(app, btn, name: str, accent: bool = False):
+    """Weist einem ttk.Button sauber ein Open-Source-Lucide-Icon (und optional Accent-Stil) zu."""
+    icons = getattr(app, "icons", None)
+    pal = getattr(app, "palette", None)
+    if accent:
+        try:
+            btn.configure(style="Accent.TButton")
+        except tk.TclError:
+            pass
+    if icons is not None and pal is not None:
+        col = pal["accent_fg"] if accent else pal["fg"]
+        ic = icons.get(name, size=max(13, pal.get("icon_px", 16) - 2), color=col)
+        txt = str(btn.cget("text"))
+        if txt and not txt.startswith(" "):
+            txt = " " + txt
+        btn.configure(text=txt, image=ic, compound="left")
+        btn._img = ic
+    return btn
 
 
 def zeile(parent, r, text, cmd, desc="", width=24):

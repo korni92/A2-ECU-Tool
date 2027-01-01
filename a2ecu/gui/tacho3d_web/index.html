@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Audi A2 Tacho 3D (Live 65C02)</title>
+<style>
+:root{color-scheme:dark;--bg:#100e0e;--feld:#1a1716;--linie:#3a3230;--ink:#f3ece8;--leise:#b9aca6;--rot:#ff4634;--gelb:#ffbf2e}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Archivo,"Segoe UI",system-ui,sans-serif;overflow-x:clip}
+h1,h2{line-height:1.1;margin:0;font-stretch:115%;font-weight:600}h2{font-size:22px;margin-bottom:14px}
+button,select,input,textarea{font:inherit;color:inherit}
+button,select,input:not([type=range]):not([type=checkbox]){min-height:44px;background:#262120;border:1px solid var(--linie);border-radius:6px;padding:8px 14px}
+button{cursor:pointer}button:hover{background:#332b29}button[aria-pressed=true]{background:var(--rot);border-color:var(--rot);color:#1a0402;font-weight:600}
+:focus-visible{outline:2px solid var(--gelb);outline-offset:2px}
+input:not([type=range]):not([type=checkbox]),select{width:100%}
+input[type=range]{width:100%;height:32px;margin:0;accent-color:var(--rot)}
+label{display:block;font-size:14px;color:var(--leise)}label output{float:right;color:var(--ink);font-variant-numeric:tabular-nums}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+<style>
+#buehne{position:sticky;top:0;z-index:2;height:min(66vw,56vh);min-height:260px;background:radial-gradient(ellipse at 50% 40%,#3a302d,#171312 70%,var(--bg))}
+#buehne canvas{display:block;width:100%;height:100%;touch-action:pan-y;cursor:grab}
+#buehne h1{position:absolute;left:20px;top:14px;font-size:clamp(17px,2.4vw,26px);pointer-events:none}
+#sicht{position:absolute;right:16px;bottom:12px;display:flex;gap:6px}#sicht button{background:#1a1716cc;padding:8px 12px;font-size:14px}
+#lade{position:absolute;inset:0;display:grid;place-items:center;color:var(--leise)}
+.nur #buehne{height:100vh}.nur main,.nur h1{display:none}
+@media(max-width:600px){#buehne{height:74vw}#buehne h1{position:static;padding:12px 16px 0}#buehne canvas{height:calc(100% - 40px)}#sicht{right:8px;bottom:6px}#sicht button{padding:6px 9px}}
+</style>
+<div id="buehne"><h1>Audi A2 Kombiinstrument</h1><canvas id="gl" aria-label="3D-Ansicht des Tachos, mit der Maus drehbar"></canvas><div id="lade">Tacho wird aufgebaut …</div>
+<div id="sicht"><button id="b-kl15on" hidden>Kl.15 EIN</button><button id="b-kl15off" hidden>Kl.15 AUS</button><button id="b-trips" hidden>Tages-km kurz</button><button id="b-tripl" hidden>Tages-km lang</button><button id="b-front">Front</button><button id="b-fahrer">Fahrer</button><button id="b-seite">Seite</button><button id="b-hinten">Rückseite</button><button id="b-nur" aria-pressed="false">Nur Tacho</button></div></div>
+<style>
+main{max-width:1240px;margin:0 auto;padding:22px 16px 48px;display:grid;gap:34px 36px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.reihe{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:14px}.paar{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 14px}.breit{grid-column:1/-1}
+@media(max-width:680px){main{grid-template-columns:minmax(0,1fr)}}
+#wahl{display:flex;flex-wrap:wrap;gap:6px 32px}#wahl label{margin-bottom:6px}#wahl .reihe{margin-bottom:8px}
+#lampen{display:grid;grid-template-columns:repeat(auto-fill,minmax(98px,1fr));gap:6px}
+#lampen button{padding:6px 4px;font-size:13px;line-height:1.2;display:flex;flex-direction:column;align-items:center;gap:2px;font-weight:400}
+#lampen button[aria-pressed=true]{background:#3b2b27;color:var(--ink);border-color:var(--gelb)}#lampen canvas{width:36px;height:36px;opacity:.45}#lampen [aria-pressed=true] canvas{opacity:1}#lampen [hidden]{display:none}
+textarea{width:100%;min-height:150px;background:#080707;border:1px solid var(--linie);border-radius:6px;padding:12px;font:14px/1.5 ui-monospace,Consolas,monospace}
+pre{overflow-x:auto;background:#080707;border-radius:6px;padding:12px;margin:0 0 12px;font:13px/1.5 ui-monospace,Consolas,monospace}
+table{width:100%;border-collapse:collapse;font-size:14px}td{padding:7px 10px 7px 0;border-top:1px solid var(--linie);vertical-align:top}td:first-child{color:var(--gelb);font-family:ui-monospace,Consolas,monospace;overflow-wrap:anywhere;width:34%}
+#meldung{min-height:24px;color:var(--gelb);font-size:14px;margin:8px 0}p{max-width:70ch;margin:0 0 12px}
+</style>
+<main>
+<section class="breit"><h2>Ausführung</h2>
+<div id="wahl"><div><label>Motor und Drehzahl</label><div class="reihe" id="w-variant"></div></div><div><label>Tacho</label><div class="reihe" id="w-dial"></div></div><div><label>Zifferblatt</label><div class="reihe" id="w-look"></div></div>
+<div><label>Ringe</label><div class="reihe" id="w-ring"></div></div><div><label>Farbe der Skalen</label><div class="reihe" id="w-farbe"></div></div></div></section>
+<section><h2>Fahren</h2>
+<div class="reihe"><button id="b-zuend" aria-pressed="true">Zündung</button><button id="b-demo" aria-pressed="false">Demofahrt</button><button id="b-test">Selbsttest</button></div>
+<div id="werte" style="margin-top:12px"></div></section>
+<section><h2>Beleuchtung</h2><div id="licht"></div></section>
+<section class="breit"><h2>Kontrollleuchten</h2><div class="reihe"><button id="b-an">Alle an</button><button id="b-aus">Alle aus</button></div><div id="lampen"></div></section>
+<section><h2>FIS-Display</h2>
+<label>Gelbe Warnungen, wechseln sich oben ab</label><div class="reihe" id="w-gelb"></div>
+<label>Rote Warnungen, überschreiben die Mitte</label><div class="reihe" id="w-rot"></div>
+<div class="reihe"><button id="f-auto">Tank und Temperatur automatisch</button><button id="f-frei">Alle Warnungen aus</button></div>
+<label>Grundbild</label>
+<div class="reihe" id="vorlagen"></div>
+<div class="paar">
+<div><label for="f-t0">Oben, Zeile 1</label><input id="f-t0" maxlength="14"></div><div><label for="f-t1">Oben, Zeile 2</label><input id="f-t1" maxlength="14"></div>
+<div><label for="f-tc">Farbe oben</label><select id="f-tc"><option>rot</option><option>gelb</option><option>aus</option></select></div><div><label for="f-mc">Farbe Mitte</label><select id="f-mc"><option>rot</option><option>gelb</option><option>aus</option></select></div>
+<div class="breit"><label for="f-typ">Inhalt Mitte</label><select id="f-typ"><option value="bc">Außentemperatur und Bordcomputer</option><option value="text">Textmeldung</option><option value="icon">Warnsymbol</option><option value="doors">Offene Türen</option></select></div>
+<div data-t="bc"><label for="f-temp">Außentemperatur °C</label><input id="f-temp" type="number" step="0.5"></div><div data-t="bc"><label for="f-wert">Bordcomputer</label><input id="f-wert" maxlength="6"></div>
+<div data-t="bc"><label for="f-avg">Durchschnitt</label><button id="f-avg" style="width:100%">Ø anzeigen</button></div><div data-t="bc"><label for="f-einh">Einheit</label><select id="f-einh"><option>l/100km</option><option>l/h</option><option>km</option><option>km/h</option><option>h</option><option>mpg</option><option>mls</option><option>mph</option></select></div>
+<div data-t="text" class="breit"><label for="f-text">Bis zu 5 Zeilen</label><textarea id="f-text" style="min-height:130px"></textarea></div>
+<div data-t="icon" class="breit"><label for="f-icon">Symbol</label><select id="f-icon"></select></div>
+<div data-t="doors" class="breit reihe" id="tueren"></div>
+<div class="breit"><label for="f-num">Gangziffer rechts</label><input id="f-num" maxlength="1"></div><div><label for="f-gl">Fahrstufen</label><input id="f-gl" maxlength="7" placeholder="z. B. SRNE"></div><div><label for="f-ga">Aktive Stufe</label><select id="f-ga"></select></div>
+</div></section>
+<section><h2>Uhr und Kilometer</h2>
+<div class="reihe"><button id="b-uhr" aria-pressed="false">Systemzeit übernehmen</button></div>
+<div class="paar"><div><label for="d-time">Uhrzeit</label><input id="d-time" maxlength="5"></div><div><label for="d-date">Datum</label><input id="d-date" maxlength="10"></div>
+<div><label for="d-trip">Tageskilometer (km)</label><input id="d-trip" type="number" step="0.1" min="0" max="9999.9"></div><div><label for="d-odo">Kilometerstand (km)</label><input id="d-odo" type="number" step="1" min="0" max="999999"></div></div></section>
+<section class="breit"><h2>Von einem Tool steuern</h2>
+<p>Alles auf dieser Seite läuft über denselben JSON-Befehl. Das Feld zeigt immer die letzte Änderung; du kannst eigene Befehle eintippen und senden. Es genügt, nur geänderte Werte zu schicken.</p>
+<label for="json">JSON-Befehl</label><textarea id="json" spellcheck="false"></textarea><div id="meldung" role="status"></div>
+<div class="reihe"><button id="b-send">Senden</button><button id="b-voll">Gesamten Zustand anzeigen</button><button id="b-copy">Kopieren</button></div>
+<p><span id="bruecke">Die lokale Version nimmt Daten zusätzlich per HTTP, UDP und OutGauge an.</span></p>
+<pre># lokal: python bridge.py, dann http://localhost:8020 öffnen
+curl -X POST localhost:8020/set -H "Content-Type: application/json" -d '{"speed":87,"rpm":2100}'
+
+# eingebettet als iframe
+frame.contentWindow.postMessage({a2: {speed: 87, lamps: {abs: true}}}, "*")
+
+# direkt in JavaScript
+a2.set({fis: {warn: ["fuel", "washer", "brake"]}})</pre>
+<table><tbody id="doku"></tbody></table></section>
+</main>
+<script src="three.min.js"></script><script src="font.js"></script><script src="a2cluster.js"></script>
+<script>
+{
+const $ = i => document.getElementById(i), reduce = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const el = (t, p = {}, ...k) => { const e = Object.assign(document.createElement(t), p); e.append(...k); return e; };
+const START = { variant: 'tdi', speed: 87, rpm: 2100, coolant: 90, fuel: .62, time: '17:05', date: '15.02.2011', trip: 590.6, odo: 81806, lamps: { sidelight: true },
+  fis: { top: ['DLF', 'FM'], mid: { type: 'bc', temp: -12, value: '4.3', unit: 'l/100km' } } };
+const run = async saved => {
+  let c, ren; const cv = $('gl');
+  try { ren = new THREE.WebGLRenderer({ canvas: cv, antialias: true, alpha: true }); c = await A2Cluster.create(saved?.state || START); }
+  catch (e) { $('lade').textContent = '3D-Ansicht nicht möglich: Dieser Browser stellt kein WebGL bereit.'; console.error(e); return; }
+  ren.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const sc = new THREE.Scene(); sc.environment = A2Cluster.environment(ren); sc.add(c.group); $('lade').remove();
+  /* Kamera */
+  const cam = new THREE.PerspectiveCamera(24, 1, 10, 4000), V = { front: [0, 0, 1], fahrer: [0, .36, .93], seite: [-.72, .25, 1], hinten: [.35, .3, -1] };
+  let view = { a: 0, b: .14, z: 1 }, want = { ...view };
+  const size = () => { const w = cv.clientWidth, h = cv.clientHeight; if (!w || !h) return; ren.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); };
+  const ro = new ResizeObserver(size); ro.observe(cv); size();
+  const go = (n) => { const [x, y, z] = V[n]; view.a = Math.atan2(Math.sin(view.a), Math.cos(view.a)); want = { a: Math.atan2(x, z), b: Math.atan2(y, Math.hypot(x, z)), z: x ? 1.12 : 1 }; };
+  for (const n in V) $('b-' + n).onclick = () => go(n);
+  const ptr = new Map(); let pinch = 0;
+  cv.onpointerdown = e => { ptr.set(e.pointerId, [e.clientX, e.clientY]); cv.setPointerCapture(e.pointerId); };
+  cv.onpointermove = e => { const p = ptr.get(e.pointerId); if (!p) return; if (ptr.size === 1) { want.a -= (e.clientX - p[0]) * .006; want.b = Math.max(-1, Math.min(1.2, want.b + (e.clientY - p[1]) * .006)); }
+    ptr.set(e.pointerId, [e.clientX, e.clientY]); if (ptr.size === 2) { const [q, r] = [...ptr.values()], d = Math.hypot(q[0] - r[0], q[1] - r[1]); if (pinch) want.z = Math.max(.35, Math.min(2, want.z * pinch / d)); pinch = d; } };
+  cv.onpointerup = cv.onpointercancel = e => { ptr.delete(e.pointerId); pinch = 0; };
+  cv.addEventListener('wheel', e => { if (!e.ctrlKey && !document.body.classList.contains('nur')) return; e.preventDefault(); want.z = Math.max(.35, Math.min(2, want.z * Math.exp(e.deltaY * .0015))); }, { passive: false });
+  const solo = on => { document.body.classList.toggle('nur', on); $('b-nur').setAttribute('aria-pressed', on); };
+  $('b-nur').onclick = () => solo(!document.body.classList.contains('nur')); if (location.hash === '#tacho') solo(true);
+  /* Befehle */
+  const json = $('json'); let shown = 0;
+  const send = (p, quiet) => { const bad = c.set(p); if (!quiet) { json.value = JSON.stringify(p, null, 1); $('meldung').textContent = bad.length ? 'Unbekannt oder ungültig: ' + bad.join(', ') : ''; } return bad; };
+  window.a2 = { set: p => { stop(); return send(p); }, get: () => c.get(), cluster: c };
+  const slider = (box, id, name, min, max, step, fmt, path) => { const o = el('output'), i = el('input', { type: 'range', id, min, max, step }); i.oninput = () => { if (path[0] !== 'light') stop(); const v = +i.value; send(path.length > 1 ? { [path[0]]: { [path[1]]: v } } : { [path[0]]: v }); o.textContent = fmt(v); };
+    const l = el('label', {}, name, o); l.htmlFor = id; $(box).append(l, i); return s => { const v = path.length > 1 ? s[path[0]][path[1]] : s[path[0]]; if (document.activeElement !== i || demo) i.value = v; o.textContent = fmt(v); }; };
+  const pct = v => Math.round(v * 100) + ' %', syncs = [];
+  const press = (id, v) => $(id).setAttribute('aria-pressed', !!v);
+  const val = (id, v) => { const e = $(id); if (document.activeElement !== e && e.value !== String(v)) e.value = v; };
+  let demo = false, clock = false, test = 0, dt0 = performance.now(), tDemo = 0;
+  const stop = () => { if (demo) { demo = false; send({ lamps: { blinkL: false, blinkR: false } }, true); } };
+  syncs.push(slider('werte', 's-speed', 'Geschwindigkeit', 0, 240, 1, v => Math.round(v) + ' km/h' + (c.speedo.mph ? ' (' + Math.round(v / A2Cluster.MILE) + ' mph)' : ''), ['speed']), slider('werte', 's-rpm', 'Drehzahl', 0, 8000, 50, v => Math.round(v) + ' /min', ['rpm']),
+    slider('werte', 's-cool', 'Kühlmittel', 40, 130, 1, v => Math.round(v) + ' °C', ['coolant']), slider('werte', 's-fuel', 'Tank', 0, 1, .01, pct, ['fuel']));
+  for (const [k, n] of [['master', 'Dimmer gesamt'], ['scale', 'Skalen'], ['needles', 'Nadeln'], ['fis', 'FIS'], ['lcd', 'Uhr und Kilometer'], ['lamps', 'Kontrollleuchten'], ['ambient', 'Umgebungslicht']]) syncs.push(slider('licht', 'l-' + k, n, 0, k === 'ambient' ? 2 : 1, .01, pct, ['light', k]));
+  const FARBE = { Weiß: '#f4f1ea', Blau: '#3f7dff', Rot: '#ff3a26' }, RING = { auto: 'Passend', alu: 'Alu', grau: 'Grau' };
+  const seg = (box, list, fn) => { for (const [k, n] of list) $(box).append(el('button', { id: box + '-' + k, onclick: () => fn(k) }, n)); return v => { for (const [k] of list) press(box + '-' + k, k === v); }; };
+  const segs = [[seg('w-variant', Object.entries(A2Cluster.VARIANTS).map(([k, v]) => [k, v.name]), k => { const g = A2Cluster.VARIANTS[k].gears; send({ variant: k, fis: { gear: { list: g, active: g ? g.length - 1 : 0, num: g ? '1' : '' } } }); }), s => s.variant],
+    [seg('w-dial', Object.entries(A2Cluster.DIALS).map(([k, v]) => [k, v[0]]), k => { const m = c.state.fis.mid, a = c.speedo.mph; c.set({ dial: k }); const b = c.speedo.mph; send(m.type === 'bc' && !!a !== !!b && /^(l\/100km|mpg)$/.test(m.unit) && +m.value > 0 ? { dial: k, fis: { mid: { value: (282.48 / m.value).toFixed(1), unit: b ? 'mpg' : 'l/100km' } } } : { dial: k }); }), s => s.dial],
+    [seg('w-look', Object.entries(A2Cluster.LOOKS).map(([k, v]) => [k, v.name]), k => send({ look: k })), s => s.look], [seg('w-ring', Object.entries(RING), k => send({ ring: k })), s => s.ring],
+    [seg('w-farbe', Object.entries(FARBE).map(([n, f]) => [f.slice(1), n]), k => send({ light: { scaleColor: '#' + k } })), s => s.light.scaleColor.slice(1)]];
+  /* Lampen */
+  for (const [k, d] of Object.entries(A2Cluster.LAMPS)) { const i = el('canvas', { width: 108, height: 108 }), g = i.getContext('2d'); g.translate(54, 54); g.fillStyle = g.strokeStyle = d[0]; A2Cluster.SYM[k](g);
+    const b = el('button', { id: 'k-' + k, onclick: () => send({ lamps: { [k]: !c.state.lamps[k] } }) }, i, d[5]); $('lampen').append(b); }
+  const all = v => ({ lamps: Object.fromEntries(Object.keys(A2Cluster.LAMPS).map(k => [k, v])) });
+  $('b-an').onclick = () => send(all(true)); $('b-aus').onclick = () => send(all(false));
+  /* FIS */
+  for (const k in A2Cluster.FIS_ICONS) $('f-icon').append(new Option(A2Cluster.FIS_ICONS[k], k));
+  const fis = p => send({ fis: { bitmap: null, ...p } });
+  $('f-t0').oninput = $('f-t1').oninput = () => fis({ top: [$('f-t0').value, $('f-t1').value] });
+  for (const [k, [n, col]] of Object.entries(A2Cluster.WARN)) $('w-' + col).append(el('button', { id: 'wa-' + k, onclick: () => { const l = c.state.fis.warn; fis({ warn: l.includes(k) ? l.filter(x => x !== k) : [...l, k] }); } }, n));
+  $('f-auto').onclick = () => fis({ autoWarn: !c.state.fis.autoWarn }); $('f-frei').onclick = () => fis({ warn: [], autoWarn: false });
+  $('f-tc').onchange = e => fis({ topColor: e.target.value }); $('f-mc').onchange = e => fis({ midColor: e.target.value });
+  const num = () => { const v = $('f-temp').value; return v === '' ? null : +v; };
+  const mids = { bc: () => ({ type: 'bc', temp: num(), value: $('f-wert').value, unit: $('f-einh').value, avg: $('f-avg').getAttribute('aria-pressed') === 'true' }), text: () => ({ type: 'text', lines: $('f-text').value.split('\n').slice(0, 5) }), icon: () => ({ type: 'icon', icon: $('f-icon').value, temp: c.state.fis.mid.temp ?? null }), doors: () => ({ type: 'doors', open: [...tu] }) };
+  const tu = new Set(['fl']), mid = () => fis({ mid: mids[$('f-typ').value]() });
+  for (const i of ['f-temp', 'f-wert', 'f-text']) $(i).oninput = mid; for (const i of ['f-typ', 'f-einh', 'f-icon']) $(i).onchange = mid;
+  for (const [k, n] of [['fl', 'Vorn links'], ['fr', 'Vorn rechts'], ['rl', 'Hinten links'], ['rr', 'Hinten rechts'], ['hood', 'Haube'], ['trunk', 'Heckklappe']]) $('tueren').append(el('button', { id: 't-' + k, onclick: () => { tu.has(k) ? tu.delete(k) : tu.add(k); mid(); } }, n));
+  $('f-num').oninput = e => fis({ gear: { num: e.target.value } }); $('f-gl').oninput = e => fis({ gear: { list: e.target.value } }); $('f-ga').onchange = e => fis({ gear: { active: +e.target.value } });
+  $('f-avg').onclick = () => { press('f-avg', $('f-avg').getAttribute('aria-pressed') !== 'true'); mid(); };
+  const TPL = { 'Normal': { top: ['DLF', 'FM'], topColor: 'rot', midColor: 'rot', mid: { type: 'bc', temp: -12, value: '4.3', unit: 'l/100km' } },
+    'Verbrauch Ø': { top: ['104.6RTL', 'FM-1'], topColor: 'rot', midColor: 'rot', mid: { type: 'bc', temp: 9.5, value: '4.0', unit: 'l/100km', avg: true } },
+    'Fahrstufe (3L)': { top: ['BEIM', 'EINLEGEN'], topColor: 'rot', midColor: 'rot', mid: { type: 'text', lines: ['EINER', 'FAHRSTUFE', 'IM STAND', 'FUSSBREMSE', 'BETÄTIGEN'] }, gear: { list: 'SRNE', active: 0, num: '' } }, 'Tür offen': { top: ['DLF', 'FM'], topColor: 'rot', midColor: 'rot', mid: { type: 'doors', open: ['fl'] } } };
+  for (const n in TPL) $('vorlagen').append(el('button', { onclick: () => fis({ topIcon: null, ...TPL[n] }) }, n));
+  /* Uhr / km */
+  for (const k of ['time', 'date']) $('d-' + k).oninput = e => { clock = false; send({ [k]: e.target.value }); }; for (const k of ['trip', 'odo']) $('d-' + k).oninput = e => e.target.value !== '' && send({ [k]: +e.target.value });
+  const tick = () => { if (!clock) return; const d = new Date(), z = n => String(n).padStart(2, '0'); send({ time: d.getHours() + ':' + z(d.getMinutes()), date: d.getDate() + '.' + z(d.getMonth() + 1) + '.' + d.getFullYear() }, true); };
+  $('b-uhr').onclick = () => { clock = !clock; tick(); };
+  /* Zündung, Selbsttest, Demo */
+  let timer; const check = ms => { const keep = c.get().lamps; clearTimeout(timer); send(all(true), true); test = 1; timer = setTimeout(() => { send({ lamps: keep }, true); test = 0; }, ms); };
+  $('b-zuend').onclick = () => { if (test) return; const on = !c.state.ignition; stop(); send(on ? { ignition: true, speed: 0, rpm: 0 } : { ignition: false }); if (on) check(2200); };
+  $('b-test').onclick = () => { if (test) return; stop(); const s = c.get(), v = A2Cluster.VARIANTS[s.variant]; check(2600); send({ ignition: true, speed: c.speedo.max, rpm: v.rpmMax, coolant: 120, fuel: 1 }, true);
+    setTimeout(() => send({ speed: 0, rpm: 0, coolant: 60, fuel: 0 }, true), 1200); setTimeout(() => send({ speed: s.speed, rpm: s.rpm, coolant: s.coolant, fuel: s.fuel }, true), 2600); };
+  $('b-demo').onclick = () => { if (demo) return stop(); if (test) return; demo = true; tDemo = 0; send({ ignition: true, coolant: 60 }, true); };
+  const PROF = [[0, 0], [3, 0], [10, 50], [22, 52], [27, 30], [31, 30], [46, 100], [58, 102], [72, 138], [80, 130], [92, 60], [100, 0], [106, 0]], RATIO = [120, 65, 42, 31, 24.5];
+  const drive = dt => { tDemo = (tDemo + dt) % 106; let i = 1; while (PROF[i][0] < tDemo) i++; const [a, b] = [PROF[i - 1], PROF[i]], u = (tDemo - a[0]) / (b[0] - a[0]), v = a[1] + (b[1] - a[1]) * u, acc = (b[1] - a[1]) / (b[0] - a[0]), s = c.state, k = v < 18 ? 0 : v < 36 ? 1 : v < 58 ? 2 : v < 85 ? 3 : 4;
+    const vr = A2Cluster.VARIANTS[s.variant], rpm = Math.max(850, v * RATIO[k] * (vr.rpmMax > 5000 ? 1.35 : 1)), bl = tDemo > 24 && tDemo < 32 && tDemo % .75 < .38, br = tDemo > 90 && tDemo < 100 && tDemo % .75 < .38;
+    const use = v < 5 ? .5 : Math.max(0, 2.6 + v * v / 5200 + acc * .9), p = { speed: v, rpm, coolant: Math.min(90, s.coolant + dt * .7), trip: s.trip + v * dt / 3600, odo: s.odo + v * dt / 3600, lamps: { blinkL: bl, blinkR: br, brake: v < .5 } };
+    if (s.fis.mid.type === 'bc' && Math.floor(tDemo) !== Math.floor(tDemo - dt)) p.fis = { mid: c.speedo.mph ? { value: v < 5 || use < .5 ? '---' : (282.48 / use).toFixed(1), unit: 'mpg' } : { value: use.toFixed(1), unit: v < 5 ? 'l/h' : 'l/100km' } }; send(p, true); };
+  /* Schnittstelle */
+  $('b-send').onclick = () => { try { const p = JSON.parse(json.value); if (!p || typeof p !== 'object') throw Error('kein Objekt'); stop(); const b = c.set(p); $('meldung').textContent = b.length ? 'Unbekannt oder ungültig: ' + b.join(', ') : 'Übernommen.'; } catch (e) { $('meldung').textContent = 'Kein gültiges JSON: ' + e.message; } };
+  $('b-voll').onclick = () => { json.value = JSON.stringify(c.get(), null, 1); };
+  $('b-copy').onclick = async () => { try { await navigator.clipboard.writeText(json.value); $('meldung').textContent = 'Kopiert.'; } catch (e) { json.select(); $('meldung').textContent = 'Kopieren nicht erlaubt. Der Text ist markiert.'; } };
+  addEventListener('message', e => { const d = e.data; if (!d || typeof d !== 'object') return; if (d.a2 && typeof d.a2 === 'object') { stop(); send(d.a2, true); } if (d.a2get) e.source?.postMessage({ a2state: c.get() }, '*'); });
+  if (location.protocol === 'http:') { const es = new EventSource('events'); es.onopen = () => { $('bruecke').textContent = 'Live verbunden mit A2-ECU-Tool (65C02-Emulator).';
+      for (const [id, act] of [['b-kl15on', 'ign_on'], ['b-kl15off', 'ign_off'], ['b-trips', 'trip_short'], ['b-tripl', 'trip_long']]) { const b = $(id); b.hidden = false; b.onclick = () => fetch('action', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: act }) }).catch(() => {}); } };
+    es.onerror = () => { $('bruecke').textContent = 'Lokale Schnittstelle nicht erreichbar.'; };
+    es.onmessage = e => { try { stop(); send(JSON.parse(e.data), true); } catch (x) { console.warn('Ungültige Daten', x); } }; }
+  json.value = JSON.stringify({ speed: 87, rpm: 2100, lamps: { abs: true } }, null, 1);
+  for (const [k, d] of [['speed, rpm', 'km/h und 1/min. Die Zeiger laufen gedämpft nach; "instant": true schaltet das ab.'], ['coolant, fuel', 'Kühlmittel in °C, Tankinhalt von 0 bis 1'], ['ignition', 'true oder false'], ['variant, look, ring', 'tdi, tdi3l, benzin, fsi; standard, sline; auto, alu, grau'], ['dial, mph', 'auto, kmh240, kmh200, mph. Tempo und Strecken bleiben in km und werden umgerechnet; "mph": 60 setzt das Tempo in Meilen.'], ['time, date, trip, odo', 'Text wie "17:05" und "15.02.2011", Kilometer als Zahl'],
+    ['light', 'master, scale, needles, fis, lcd, lamps von 0 bis 1; ambient von 0 bis 2; scaleColor als Farbwert wie "#f4f1ea"'], ['lamps', Object.keys(A2Cluster.LAMPS).join(', ')], ['fis.top, fis.topColor', 'Zwei Zeilen; rot, gelb oder aus'], ['fis.warn', 'Liste aus ' + Object.keys(A2Cluster.WARN).join(', ') + '. Gelbe überschreiben das Radio, rote den Mittelteil; mehrere wechseln sich ab.'], ['fis.warnTime, fis.autoWarn', 'Sekunden je Warnung; true meldet Tank unter 10 % und Kühlmittel ab 118 °C selbst'], ['fis.topIcon', 'washer, fuel, pads oder null: Symbol oben von Hand'], ['fis.mid, fis.midColor', 'type bc (temp, value, unit, avg), text (lines), icon (' + Object.keys(A2Cluster.FIS_ICONS).join(', ') + ') oder doors (open: fl, fr, rl, rr, hood, trunk)'],
+    ['fis.gear', 'list, zum Beispiel "SRNE", active ab 0 und num für die Ziffer rechts'], ['fis.bitmap', 'Eigenes Vollbild mit 64 × 88 Pixeln: 704 Byte als Base64, zeilenweise, höchstes Bit links; null schaltet zurück']]) $('doku').append(el('tr', {}, el('td', {}, k), el('td', {}, d)));
+  const sync = () => { const s = c.state; syncs.forEach(f => f(s)); press('b-zuend', s.ignition); press('b-demo', demo); press('b-uhr', clock); segs.forEach(([f, v]) => f(v(s))); for (const k in s.lamps) { press('k-' + k, s.lamps[k]); $('k-' + k).hidden = !A2Cluster.hasLamp(s.variant, k); }
+    $('s-speed').max = c.speedo.max; $('s-rpm').max = A2Cluster.VARIANTS[s.variant].rpmMax;
+    const f = s.fis, m = f.mid, t = m.type || 'bc'; val('f-t0', f.top[0] ?? ''); val('f-t1', f.top[1] ?? ''); val('f-tc', f.topColor); for (const k in A2Cluster.WARN) press('wa-' + k, f.warn.includes(k)); press('f-auto', f.autoWarn); val('f-mc', f.midColor); val('f-typ', t); document.querySelectorAll('[data-t]').forEach(e => { e.style.display = e.dataset.t === t ? '' : 'none'; });
+    if (t === 'bc') { val('f-temp', m.temp ?? ''); val('f-wert', m.value ?? ''); val('f-einh', m.unit ?? ''); press('f-avg', m.avg); } if (t === 'text') val('f-text', (m.lines || []).join('\n')); if (t === 'icon') val('f-icon', m.icon);
+    if (t === 'doors') { tu.clear(); (m.open || []).forEach(x => tu.add(x)); for (const k of ['fl', 'fr', 'rl', 'rr', 'hood', 'trunk']) press('t-' + k, tu.has(k)); }
+    const gl = String(f.gear.list || ''); val('f-gl', gl); val('f-num', f.gear.num ?? ''); const ga = $('f-ga'); if (ga.dataset.l !== gl) { ga.dataset.l = gl; ga.replaceChildren(...[...gl].map((x, i) => new Option(x, i))); } val('f-ga', f.gear.active ?? 0);
+    val('d-time', s.time); val('d-date', s.date); val('d-trip', s.trip.toFixed(1)); val('d-odo', Math.floor(s.odo)); tick(); };
+  sync(); setInterval(sync, 200);
+  window.claude?.hot?.snapshot?.(() => ({ state: c.get() }));
+  if (window.__stop) { window.__render = () => { size(); place(1); c.update(10); ren.render(sc, cam); }; }
+  function place(k) { for (const q of ['a', 'b', 'z']) view[q] += (want[q] - view[q]) * k; const h = Math.tan(12 * Math.PI / 180), D = Math.max(206 / h / 2, 330 / h / 2 / cam.aspect) * 1.04 * view.z; cam.position.set(Math.sin(view.a) * Math.cos(view.b) * D, 4 + Math.sin(view.b) * D, Math.cos(view.a) * Math.cos(view.b) * D); cam.lookAt(0, 6, -4); }
+  const frame = t => { const dt = Math.min(.1, (t - dt0) / 1000); dt0 = t; if (demo) drive(dt); place(reduce ? 1 : 1 - Math.exp(-dt * 7)); c.update(dt); ren.render(sc, cam); if (!window.__stop) requestAnimationFrame(frame); };
+  requestAnimationFrame(frame);
+};
+window.claude?.hot?.ready ? window.claude.hot.ready(run) : run(window.claude?.hot?.data);
+}
+</script></body></html>

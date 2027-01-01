@@ -15,8 +15,8 @@ import tkinter as tk
 from tkinter import ttk
 
 from a2ecu.cluster import vdo_a2
-from a2ecu.gui import tacho_sim
-from a2ecu.gui.common import ask_open, ask_save, mb
+from a2ecu.gui import tab_tacho_cfg, tacho_sim
+from a2ecu.gui.common import Dialog, ask_open, ask_save, btn_icon, mb
 
 
 def _find_local_vdo_tool() -> str:
@@ -42,10 +42,12 @@ _TANK_KEYS = list(vdo_a2.TANK_PRESETS.keys())
 _TACHO_KEYS = list(vdo_a2.TACHO_PRESETS.keys())
 _TEMP_KEYS = list(vdo_a2.TEMP_PRESETS.keys())
 _STAG_VARIANTS = {
-    "kompakt": "1. Mit Werkspatch (Drehzahl + Tacho, 16-Bit-Endpunkt frei einstellbar)",
-    "alle4": "2. Ohne Werkspatch (alle 4 Anzeigen, 4x 16-Bit-Endpunkte frei einstellbar)",
+    "kanal19": "1. Kanal 19 + Werkspatch (VCDS 0/1/2/3xxxx: Aus / 2Z / 4Z / 4Z+Licht)",
+    "kompakt": "2. Kompakt mit Werkspatch (nur Drehzahl + Tacho, 100/100 B)",
+    "alle4": "3. Klassisch ohne Werkspatch (alle 4 Anzeigen, 100 B)",
 }
 _STAG_DAUER_ITEMS = list(vdo_a2.STAGING_DAUER_PRESETS.items())
+_K19_ITEMS = list(vdo_a2.KANAL19_MODES.items())
 
 
 def build_tacho_tab(app, parent):
@@ -61,9 +63,10 @@ def build_tacho_tab(app, parent):
     app.ki_tank_choice = tk.StringVar(value=vdo_a2.TANK_PRESETS[_TANK_KEYS[0]]["titel"])
     app.ki_tacho_choice = tk.StringVar(value=vdo_a2.TACHO_PRESETS[_TACHO_KEYS[0]]["titel"])
     app.ki_temp_choice = tk.StringVar(value=vdo_a2.TEMP_PRESETS[_TEMP_KEYS[0]]["titel"])
-    app.ki_stag_variant = tk.StringVar(value=_STAG_VARIANTS["kompakt"])
+    app.ki_stag_variant = tk.StringVar(value=_STAG_VARIANTS["kanal19"])
+    app.ki_stag_k19 = tk.StringVar(value=vdo_a2.KANAL19_MODES[3])
     app.ki_stag_dauer = tk.StringVar(value=vdo_a2.STAGING_DAUER_PRESETS[0x28])
-    app.ki_stag_targets = tk.StringVar(value=str(vdo_a2.STAGING_A2_TARGET_BIG))
+    app.ki_stag_targets = tk.StringVar(value=", ".join(str(v) for v in vdo_a2.STAGING_A2_TARGETS))
 
     # Manuelle Kennlinien-Felder
     app.ki_man_sp_x = tk.StringVar()
@@ -77,26 +80,36 @@ def build_tacho_tab(app, parent):
     app.ki_man_tk_anz = tk.StringVar()
     app.ki_man_tmp_x = tk.StringVar()
     app.ki_man_tmp_y = tk.StringVar()
+    app.ki_w_val = tk.StringVar()
+    app.ki_z_val = tk.StringVar()
+    app.ki_funkuhr_on = tk.BooleanVar(value=False)
+    app.ki_kfis_lh = tk.BooleanVar(value=False)
 
     # Kopfzeile: Laden, Diff, Zuruecksetzen, Speichern, Uebernahme nach WFS3-Anlernen
     bar = ttk.Frame(parent)
     bar.pack(fill="x", pady=(0, 6))
-    ttk.Button(bar, text="Tacho-EEPROM laden (2 KB) ...", command=lambda: _load_ki(app)).pack(side="left")
-    app.b_ki_diff = ttk.Button(bar, text="Diff anzeigen", width=13, command=lambda: _show_diff(app))
+    b_load = ttk.Button(bar, text="Tacho-EEPROM laden (2 KB) ...", command=lambda: _load_ki(app))
+    btn_icon(app, b_load, "folder-open", accent=True)
+    b_load.pack(side="left")
+    app.b_ki_diff = ttk.Button(bar, text="Diff", command=lambda: _show_diff(app))
+    btn_icon(app, app.b_ki_diff, "git-compare")
     app.b_ki_diff.pack(side="left", padx=(6, 0))
-    app.b_ki_reset = ttk.Button(bar, text="Zuruecksetzen", width=13, command=lambda: _reset_ki(app))
+    app.b_ki_reset = ttk.Button(bar, text="Zuruecksetzen", command=lambda: _reset_ki(app))
+    btn_icon(app, app.b_ki_reset, "rotate-ccw")
     app.b_ki_reset.pack(side="left", padx=(4, 0))
-    app.b_ki_save = ttk.Button(bar, text="Als neue BIN speichern ...", width=23, command=lambda: _save_ki(app))
+    app.b_ki_save = ttk.Button(bar, text="Als neue BIN speichern ...", command=lambda: _save_ki(app))
+    btn_icon(app, app.b_ki_save, "save")
     app.b_ki_save.pack(side="left", padx=(8, 0))
     ttk.Separator(bar, orient="vertical").pack(side="left", fill="y", padx=8)
-    app.b_ki_ext_read = ttk.Button(bar, text="Tacho lesen (extern)", width=19,
+    app.b_ki_ext_read = ttk.Button(bar, text="Tacho lesen (extern)",
                                    command=lambda: _ext_read_ki(app))
     app.b_ki_ext_read.pack(side="left")
-    app.b_ki_ext_diff = ttk.Button(bar, text="Diff flashen (extern)", width=19,
+    app.b_ki_ext_diff = ttk.Button(bar, text="Diff flashen (extern)",
                                    command=lambda: _ext_diff_ki(app))
     app.b_ki_ext_diff.pack(side="left", padx=(4, 0))
-    app.b_ki_to_anl = ttk.Button(bar, text="Als Basis in WFS3-Anlernen", width=25,
+    app.b_ki_to_anl = ttk.Button(bar, text="Nach WFS3-Anlernen",
                                  command=lambda: _send_to_anlernen(app))
+    btn_icon(app, app.b_ki_to_anl, "key-round")
     app.b_ki_to_anl.pack(side="right")
 
     # Info-Banner (nur lesend)
@@ -107,14 +120,16 @@ def build_tacho_tab(app, parent):
     )
     app.ki_info_lbl.pack(anchor="w", pady=(0, 6))
 
-    # Unterreiter: 1) Umbau, Kennlinien & Staging  |  2) Simulation & Kurven (VDO-Ansicht)
+    # Unterreiter: 1) Umbau, Kennlinien & Staging  |  2) Patch-Konfigurator (Baukasten)  |  3) Simulation & Kurven
     app.ki_sub_nb = ttk.Notebook(parent)
     app.ki_sub_nb.pack(fill="both", expand=True)
     sub_edit = ttk.Frame(app.ki_sub_nb, padding=4)
+    sub_cfg = ttk.Frame(app.ki_sub_nb, padding=4)
     sub_sim = ttk.Frame(app.ki_sub_nb, padding=4)
     app.ki_sub_nb.add(sub_edit, text="Umbau, Kennlinien & Staging")
+    app.ki_sub_nb.add(sub_cfg, text="Patch-Konfigurator (Baukasten)")
     app.ki_sub_nb.add(sub_sim, text="Simulation & Kurven (VDO-Ansicht)")
-    app.ki_sub_nb.bind("<<NotebookTabChanged>>", lambda _e: tacho_sim.refresh_sim(app))
+    app.ki_sub_nb.bind("<<NotebookTabChanged>>", lambda _e: (tab_tacho_cfg.refresh_configurator(app), tacho_sim.refresh_sim(app)))
 
     # Zweispaltiger Arbeitsbereich im Edit-Unterreiter
     cols = ttk.Frame(sub_edit)
@@ -158,11 +173,11 @@ def build_tacho_tab(app, parent):
     app.b_ki_temp.grid(row=4, column=2, sticky="w")
     fp.columnconfigure(1, weight=1)
 
-    # Staging-Generator (0x32A-0x38D, mit Erhalt beider A2-Werks-Patches + 65C02-Selbsttest)
-    fs = ttk.LabelFrame(left, text="Zeigerwischen / Staging-Generator (0x32A-0x38D, ROM SW7300)", padding=8)
+    # Staging-Generator (0x32A-0x585, mit Erhalt beider A2-Werks-Patches + VCDS Kanal 19 + 65C02-Selbsttest)
+    fs = ttk.LabelFrame(left, text="Zeigerwischen / Staging-Generator (0x32A-0x585, ROM SW7300)", padding=8)
     fs.pack(fill="x", pady=(8, 0))
     app.ki_patch_lbl = ttk.Label(
-        fs, text="Patch-Slot 0x32A-0x38D (100 Byte fest): kein Dump geladen.",
+        fs, text="Patch-Bereich 0x32A-0x585 (604 B): kein Dump geladen.",
         style="Hint.TLabel", wraplength=540, justify="left",
     )
     app.ki_patch_lbl.pack(anchor="w")
@@ -175,16 +190,21 @@ def build_tacho_tab(app, parent):
     cb_var.grid(row=0, column=1, columnspan=2, sticky="ew", padx=(6, 0))
     cb_var.bind("<<ComboboxSelected>>", lambda _e: _sync_staging_variant_ui(app))
 
-    ttk.Label(sg, text="Dauer (Vorauswahl / frei):").grid(row=1, column=0, sticky="w", pady=2)
-    ttk.Combobox(sg, textvariable=app.ki_stag_dauer, state="normal", width=28,
-                 values=[v for _, v in _STAG_DAUER_ITEMS]).grid(row=1, column=1, sticky="ew", padx=(6, 6))
-    ttk.Label(sg, text="z.B. 0.7 s, 45 oder 0x28 (0,32-1,92 s)", style="Hint.TLabel").grid(
-        row=1, column=2, sticky="w")
+    ttk.Label(sg, text="Start-Modus Kanal 19 (0x1DE):").grid(row=1, column=0, sticky="w", pady=2)
+    app.cb_ki_k19 = ttk.Combobox(sg, textvariable=app.ki_stag_k19, state="readonly", width=56,
+                                 values=[v for _, v in _K19_ITEMS])
+    app.cb_ki_k19.grid(row=1, column=1, columnspan=2, sticky="ew", padx=(6, 0))
 
-    app.ki_stag_targets_lbl = ttk.Label(sg, text="Endpunkt (RPM + Tacho):")
-    app.ki_stag_targets_lbl.grid(row=2, column=0, sticky="w", pady=2)
+    ttk.Label(sg, text="Dauer (Vorauswahl / frei):").grid(row=2, column=0, sticky="w", pady=2)
+    ttk.Combobox(sg, textvariable=app.ki_stag_dauer, state="normal", width=28,
+                 values=[v for _, v in _STAG_DAUER_ITEMS]).grid(row=2, column=1, sticky="ew", padx=(6, 6))
+    ttk.Label(sg, text="z.B. 0.7 s, 45 oder 0x28 (0,32-1,92 s)", style="Hint.TLabel").grid(
+        row=2, column=2, sticky="w")
+
+    app.ki_stag_targets_lbl = ttk.Label(sg, text="Endpunkte (RPM, Tank, Temp, Tacho):")
+    app.ki_stag_targets_lbl.grid(row=3, column=0, sticky="w", pady=2)
     sf = ttk.Frame(sg)
-    sf.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(6, 0))
+    sf.grid(row=3, column=1, columnspan=2, sticky="ew", padx=(6, 0))
     app.e_ki_stag_targets = ttk.Entry(sf, textvariable=app.ki_stag_targets, width=26)
     app.e_ki_stag_targets.pack(side="left", fill="x", expand=True)
     app.b_ki_stag_std = ttk.Button(sf, text="Aus Dump kalibrieren", width=20, command=lambda: _fill_a2_standard_targets(app))
@@ -193,11 +213,13 @@ def build_tacho_tab(app, parent):
 
     sb = ttk.Frame(fs)
     sb.pack(fill="x", pady=(6, 0))
-    app.b_ki_stag_on = ttk.Button(sb, text="Staging generieren & einbauen", width=28,
+    app.b_ki_stag_on = ttk.Button(sb, text="Staging generieren & einbauen",
                                   command=lambda: _apply_staging(app))
+    btn_icon(app, app.b_ki_stag_on, "sparkles", accent=True)
     app.b_ki_stag_on.pack(side="left")
-    app.b_ki_stag_off = ttk.Button(sb, text="Slot 0x32A leeren (0x00)", width=22,
+    app.b_ki_stag_off = ttk.Button(sb, text="Slot 0x32A leeren (0x00)",
                                    command=lambda: _remove_staging(app))
+    btn_icon(app, app.b_ki_stag_off, "trash-2")
     app.b_ki_stag_off.pack(side="left", padx=(6, 0))
 
     # RECHTS: Manueller Kennlinien-Editor
@@ -250,8 +272,42 @@ def build_tacho_tab(app, parent):
     ttk.Entry(fm, textvariable=app.ki_man_tmp_y, width=42).grid(row=11, column=1, sticky="ew", padx=4)
     app.b_ki_man_tmp = ttk.Button(fm, text="Temp uebernehmen", width=18, command=lambda: _apply_man_temp(app))
     app.b_ki_man_tmp.grid(row=10, column=2, rowspan=2, sticky="w", padx=(4, 0))
+
+    ttk.Separator(fm, orient="horizontal").grid(row=12, column=0, columnspan=3, sticky="ew", pady=5)
+
+    # W-Wert / Zeiger-K-Wert (0x0B5-0x0C0 + CS 0x0B0) & Funkuhr (0x01D4 Bit 5)
+    app.ki_w_info_lbl = ttk.Label(
+        fm, text="W-Wert (0x0B5-0x0C0) & Funkuhr (0x01D4): kein Dump geladen.",
+        style="Hint.TLabel",
+    )
+    app.ki_w_info_lbl.grid(row=13, column=0, columnspan=3, sticky="w", pady=(0, 2))
+    wf = ttk.Frame(fm)
+    wf.grid(row=14, column=0, columnspan=3, sticky="ew", pady=2)
+    ttk.Label(wf, text="W-Wert (Imp/km):").pack(side="left")
+    ttk.Entry(wf, textvariable=app.ki_w_val, width=7).pack(side="left", padx=(4, 8))
+    ttk.Label(wf, text="Zeiger-K:").pack(side="left")
+    ttk.Entry(wf, textvariable=app.ki_z_val, width=7).pack(side="left", padx=(4, 8))
+    app.b_ki_w_apply = ttk.Button(wf, text="W-Wert setzen", width=13, command=lambda: _apply_w_wert(app))
+    app.b_ki_w_apply.pack(side="left")
+    app.b_ki_w_factory = ttk.Button(wf, text="Werk", width=6, command=lambda: _reset_w_wert(app))
+    app.b_ki_w_factory.pack(side="left", padx=(4, 0))
+    app.b_ki_w_calc = ttk.Button(wf, text="W-Rechner (GPS) ...", command=lambda: _open_w_calc_dialog(app))
+    app.b_ki_w_calc.pack(side="left", padx=(6, 0))
+    opt_row = ttk.Frame(fm)
+    opt_row.grid(row=15, column=0, columnspan=3, sticky="w", pady=(3, 0))
+    app.cb_ki_funkuhr = ttk.Checkbutton(
+        opt_row, text="Funkuhr-Software (0x01D4 Bit 5)",
+        variable=app.ki_funkuhr_on, command=lambda: _toggle_funkuhr(app),
+    )
+    app.cb_ki_funkuhr.pack(side="left")
+    app.cb_ki_kfis_lh = ttk.Checkbutton(
+        opt_row, text="L/100 km unter Temp (kl. FIS, 0x0027 Bit 0)",
+        variable=app.ki_kfis_lh, command=lambda: _toggle_kfis_lh(app),
+    )
+    app.cb_ki_kfis_lh.pack(side="left", padx=(12, 0))
     fm.columnconfigure(1, weight=1)
 
+    tab_tacho_cfg.build_configurator_panel(app, sub_cfg, on_applied=_update_ki_state)
     tacho_sim.build_sim_panel(app, sub_sim)
     _sync_staging_variant_ui(app)
     _update_ki_state(app)
@@ -271,11 +327,14 @@ def _update_ki_state(app):
     for b in (app.b_ki_diff, app.b_ki_reset, app.b_ki_save, app.b_ki_to_anl,
               app.b_ki_rpm, app.b_ki_tank, app.b_ki_tacho, app.b_ki_temp,
               app.b_ki_stag_on, app.b_ki_stag_off, app.b_ki_stag_std,
-              app.b_ki_man_sp, app.b_ki_man_rpm, app.b_ki_man_tk, app.b_ki_man_tmp):
+              app.b_ki_man_sp, app.b_ki_man_rpm, app.b_ki_man_tk, app.b_ki_man_tmp,
+              app.b_ki_w_apply, app.b_ki_w_factory, app.b_ki_w_calc,
+              app.cb_ki_funkuhr, app.cb_ki_kfis_lh):
         b.state(["!disabled"] if (has and not app.ki_ext_busy) else ["disabled"])
     app.b_ki_ext_read.state(["!disabled"] if has_ext else ["disabled"])
     app.b_ki_ext_diff.state(["!disabled"] if (has_ext and dirty) else ["disabled"])
     if not has:
+        tab_tacho_cfg.refresh_configurator(app)
         tacho_sim.refresh_sim(app)
         return
 
@@ -292,7 +351,7 @@ def _update_ki_state(app):
     ps = info["patch_slot"]
     app.ki_patch_lbl.config(
         text=ps["text"],
-        style=("Warn.TLabel" if ps["hat_werks_patch"] else "Hint.TLabel"),
+        style=("Card.Warn.TLabel" if ps["hat_werks_patch"] else "Card.Hint.TLabel"),
     )
 
     if info["drehzahl_preset"] in vdo_a2.DREHZAHL_PRESETS:
@@ -315,6 +374,18 @@ def _update_ki_state(app):
     app.ki_man_tk_anz.set(", ".join(str(v) for v in info["tank"]["anzeige_180"]))
     app.ki_man_tmp_x.set(", ".join(str(v) for v in info["temp"]["disp_degc_x8"]))
     app.ki_man_tmp_y.set(", ".join(str(v) for v in info["temp"]["disp_steps"]))
+    ww = info["w_wert"]
+    app.ki_w_val.set(str(ww["w"]))
+    app.ki_z_val.set(str(ww["zeiger"]))
+    app.ki_funkuhr_on.set(bool(info["funkuhr"]))
+    app.ki_kfis_lh.set(bool(info["kleines_fis_verbrauch"]))
+    cs_txt = f"0x{ww['cs_0b0_ist']:02X} OK" if ww["cs_0b0_ok"] else f"0x{ww['cs_0b0_ist']:02X} != Soll 0x{ww['cs_0b0_soll']:02X}"
+    app.ki_w_info_lbl.config(
+        text=(f"Codierung 0x020: {ww['coding']:05d} (Paar #{ww['pair_index'] + 1} @ 0x{ww['w_off']:03X})  |  "
+              f"CS 0x0B0: {cs_txt}  |  {'Werkswerte' if ww['ist_werk'] else 'angepasst'}"),
+        style=("Card.Hint.TLabel" if ww["cs_0b0_ok"] else "Card.Warn.TLabel"),
+    )
+    tab_tacho_cfg.refresh_configurator(app)
     tacho_sim.refresh_sim(app)
 
 
@@ -334,6 +405,7 @@ def _load_ki(app):
     app.ki_orig = raw
     app.ki_data = raw
     _sync_staging_variant_ui(app)
+    tab_tacho_cfg.sync_targets_from_dump(app)
     _update_ki_state(app)
     app.log(f"\n== VDO Tacho-EEPROM geladen: {os.path.basename(fn)} ==", "cmd")
     for z in vdo_a2.report_lines(raw):
@@ -432,7 +504,12 @@ def _apply_temp(app):
 
 def _staging_variant_key(app):
     val = app.ki_stag_variant.get()
-    return next((k for k, v in _STAG_VARIANTS.items() if v == val), "kompakt")
+    return next((k for k, v in _STAG_VARIANTS.items() if v == val), "kanal19")
+
+
+def _kanal19_digit(app) -> int:
+    val = app.ki_stag_k19.get()
+    return next((k for k, v in _K19_ITEMS if v == val), 3)
 
 
 def _dump_staging_defaults(app):
@@ -445,6 +522,8 @@ def _dump_staging_defaults(app):
 def _sync_staging_variant_ui(app):
     key = _staging_variant_key(app)
     app.e_ki_stag_targets.state(["!disabled"])
+    if hasattr(app, "cb_ki_k19"):
+        app.cb_ki_k19.state(["!disabled"] if key == "kanal19" else ["disabled"])
     big, t4 = _dump_staging_defaults(app)
     if key == "kompakt":
         app.ki_stag_targets_lbl.config(text="Endpunkt (RPM + Tacho):")
@@ -504,10 +583,11 @@ def _apply_staging(app):
             return
         overwrite = True
     try:
-        cur_slot = app.ki_data[vdo_a2.PATCH_SLOT_START:vdo_a2.PATCH_SLOT_START + vdo_a2.PATCH_SLOT_LEN]
+        span = vdo_a2.PATCH_AREA_LEN if mode == "kanal19" else vdo_a2.PATCH_SLOT_LEN
+        cur_slot = app.ki_data[vdo_a2.PATCH_SLOT_START:vdo_a2.PATCH_SLOT_START + span]
         # Falls zuvor 'Ohne Werkspatch' getestet wurde, Original-Werks-Patches aus dem geladenen Dump wiederherstellen
-        if mode == "kompakt" and app.ki_orig is not None:
-            orig_slot = app.ki_orig[vdo_a2.PATCH_SLOT_START:vdo_a2.PATCH_SLOT_START + vdo_a2.PATCH_SLOT_LEN]
+        if mode in ("kanal19", "kompakt") and app.ki_orig is not None:
+            orig_slot = app.ki_orig[vdo_a2.PATCH_SLOT_START:vdo_a2.PATCH_SLOT_START + span]
             p_cur = vdo_a2.parse_sw7300_slot(cur_slot)
             p_orig = vdo_a2.parse_sw7300_slot(orig_slot)
             cur_has_fp = p_cur["ok"] and p_cur["block1"]["status"] == "ok"
@@ -519,16 +599,21 @@ def _apply_staging(app):
             overwrite_factory=overwrite, targets=targets, target=target,
         )
         out = bytearray(app.ki_data)
-        out[vdo_a2.PATCH_SLOT_START:vdo_a2.PATCH_SLOT_START + vdo_a2.PATCH_SLOT_LEN] = new_slot
-        app.ki_data = bytes(out)
+        out[vdo_a2.PATCH_SLOT_START:vdo_a2.PATCH_SLOT_START + len(new_slot)] = new_slot
+        res = bytes(out)
+        if mode == "kanal19":
+            k19 = _kanal19_digit(app)
+            res = vdo_a2.set_kanal19_mode(res, k19)
+        app.ki_data = res
     except Exception as e:
         mb.showerror("Staging-Generator", str(e), parent=app)
         return
     _update_ki_state(app)
     wp = "BEIDE A2-Werks-Patches erhalten" if (sc["hat_werkspatch_1"] and sc["hat_werkspatch_2"]) else "ohne Werks-Patches"
     sec = up_ticks * vdo_a2.STAGING_TICK_SEC
+    k19_info = f", Kanal 19={_kanal19_digit(app)}xxxx" if mode == "kanal19" else ""
     app.log(
-        f"  OK     SW7300 Staging ({mode}, Dauer ~{sec:.2f} s / 0x{up_ticks:02X}, {wp}, "
+        f"  OK     SW7300 Staging ({mode}{k19_info}, {sc.get('total_bytes', 100)} B, Dauer ~{sec:.2f} s / 0x{up_ticks:02X}, {wp}, "
         f"B0=0x{sc['block2_b0']:02X}, {sc['block2_slots']} ROM-Slots, "
         f"RPM={sc['peak_rpm']}, Tank={sc['peak_fuel']}, Temp={sc['peak_temp']}, Tacho={sc['peak_speed']}) "
         f"per 65C02-Emulator geprueft!",
@@ -598,6 +683,7 @@ def _ext_read_ki(app):
                 app.ki_orig = raw
                 app.ki_data = raw
                 _sync_staging_variant_ui(app)
+                tab_tacho_cfg.sync_targets_from_dump(app)
                 _update_ki_state(app)
                 app.log(f"  OK     2048 Byte gelesen & gesichert: {bpath}", "ok")
                 for z in vdo_a2.report_lines(raw):
@@ -764,3 +850,136 @@ def _apply_man_temp(app):
         return
     _update_ki_state(app)
     app.log("  OK     Manuelle 6-Punkt-Wassertemperatur-Kennlinie uebernommen.", "ok")
+
+
+def _apply_w_wert(app):
+    try:
+        w_val = int(app.ki_w_val.get().strip(), 0)
+        z_raw = app.ki_z_val.get().strip()
+        z_val = int(z_raw, 0) if z_raw else None
+        app.ki_data = vdo_a2.set_w_wert(app.ki_data, w_wert=w_val, zeiger_wert=z_val)
+    except Exception as e:
+        mb.showerror("W-Wert / Zeiger-K-Wert", str(e), parent=app)
+        return
+    _update_ki_state(app)
+    ww = vdo_a2.get_w_wert(app.ki_data)
+    app.log(f"  OK     W-Wert={ww['w']} / Zeiger-K={ww['zeiger']} gesetzt, Pruefsumme 0x0B0=0x{ww['cs_0b0_ist']:02X} aktualisiert.", "ok")
+
+
+def _reset_w_wert(app):
+    try:
+        app.ki_data = vdo_a2.set_w_wert(app.ki_data, w_wert=None, zeiger_wert=None)
+    except Exception as e:
+        mb.showerror("W-Wert Werkswerte", str(e), parent=app)
+        return
+    _update_ki_state(app)
+    ww = vdo_a2.get_w_wert(app.ki_data)
+    app.log(f"  OK     Audi-A2-Werkswerte (0x0B5-0x0C0) & Pruefsumme 0x0B0=0x{ww['cs_0b0_ist']:02X} wiederhergestellt.", "ok")
+
+
+def _toggle_funkuhr(app):
+    if app.ki_data is None:
+        return
+    en = bool(app.ki_funkuhr_on.get())
+    app.ki_data = vdo_a2.set_funkuhr(app.ki_data, en)
+    _update_ki_state(app)
+    app.log(f"  OK     Funkuhr-Software (0x01D4 Bit 5) {'aktiviert' if en else 'deaktiviert'}.", "ok")
+
+
+def _toggle_kfis_lh(app):
+    if app.ki_data is None:
+        return
+    en = bool(app.ki_kfis_lh.get())
+    app.ki_data = vdo_a2.set_kleines_fis_verbrauch(app.ki_data, en)
+    _update_ki_state(app)
+    app.log(f"  OK     L/100 km im kleinen FIS (0x0027 Bit 0) {'eingeschaltet (0x35)' if en else 'ausgeschaltet (0x34)'}.", "ok")
+
+
+def _open_w_calc_dialog(app):
+    """Modaler GPS-W-Wert-Rechner (Tacho zeigt vs. GPS zeigt -> W-Wert oder 'Nur Zeiger' +/-5 %)."""
+    if app.ki_data is None:
+        return
+    ww = vdo_a2.get_w_wert(app.ki_data)
+    dlg = Dialog(app, "W-Wert-Rechner (GPS vs. Tacho)", resizable=False)
+    f = dlg.body
+
+    ttk.Label(
+        f,
+        text="Gleichmaessig fahren und beide Geschwindigkeiten ablesen (je schneller, desto genauer).\n"
+             "Der Tacho darf danach nie weniger anzeigen als gefahren!",
+        style="Hint.TLabel", justify="left",
+    ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 8))
+
+    v_w = tk.StringVar(value=str(ww["w"]))
+    v_t = tk.StringVar(value="105")
+    v_g = tk.StringVar(value="100")
+
+    ttk.Label(f, text="Aktueller W-Wert im Tacho:").grid(row=1, column=0, sticky="w", pady=3)
+    ttk.Entry(f, textvariable=v_w, width=10).grid(row=1, column=1, sticky="w", padx=6)
+    ttk.Label(f, text="Imp/km", style="Hint.TLabel").grid(row=1, column=2, sticky="w")
+
+    ttk.Label(f, text="Tacho zeigt:").grid(row=2, column=0, sticky="w", pady=3)
+    ttk.Entry(f, textvariable=v_t, width=10).grid(row=2, column=1, sticky="w", padx=6)
+    ttk.Label(f, text="km/h", style="Hint.TLabel").grid(row=2, column=2, sticky="w")
+
+    ttk.Label(f, text="GPS zeigt:").grid(row=3, column=0, sticky="w", pady=3)
+    ttk.Entry(f, textvariable=v_g, width=10).grid(row=3, column=1, sticky="w", padx=6)
+    ttk.Label(f, text="km/h", style="Hint.TLabel").grid(row=3, column=2, sticky="w")
+
+    res_lbl = ttk.Label(f, text="", justify="left", wraplength=440)
+    res_lbl.grid(row=4, column=0, columnspan=3, sticky="w", pady=(8, 8))
+    state = {"res": None}
+
+    btns = ttk.Frame(f)
+    btns.grid(row=5, column=0, columnspan=3, sticky="ew")
+    b_w = ttk.Button(btns, text="W-Wert uebernehmen")
+    b_z = ttk.Button(btns, text="Nur Zeiger uebernehmen")
+    b_c = ttk.Button(btns, text="Schliessen", command=dlg.destroy)
+    b_w.pack(side="left")
+    b_z.pack(side="left", padx=(6, 0))
+    b_c.pack(side="right")
+
+    def _recalc(*_):
+        try:
+            r = vdo_a2.calc_w_wert_gps(int(v_w.get().strip()), float(v_t.get().replace(",", ".")),
+                                       float(v_g.get().replace(",", ".")), z_alt=ww["zeiger"])
+            state["res"] = r
+            z_txt = (f"Stimmen die Kilometer schon? Dann nur Zeiger aendern: {r['zeiger_nur_neu']} Imp/km."
+                     if r["nur_zeiger_moeglich"]
+                     else f"Nur Zeiger ({r['zeiger_nur_neu']}) waere >5 % neben dem W-Wert ({r['lo_z']}..{r['hi_z']}).")
+            res_lbl.config(
+                text=(f"Neuer W-Wert: {r['w_neu']} Imp/km  (km-Zaehler aendert sich um {r['km_diff_pct']:+.1f} %)\n"
+                      f"{z_txt}"),
+                style="Card.Hint.TLabel",
+            )
+            b_w.state(["!disabled"])
+            b_z.state(["!disabled"] if r["nur_zeiger_moeglich"] else ["disabled"])
+        except Exception as e:
+            state["res"] = None
+            res_lbl.config(text=str(e), style="Warn.TLabel")
+            b_w.state(["disabled"])
+            b_z.state(["disabled"])
+
+    def _take_w():
+        r = state["res"]
+        if not r:
+            return
+        app.ki_data = vdo_a2.set_w_wert(app.ki_data, w_wert=r["w_neu"], zeiger_wert=None)
+        _update_ki_state(app)
+        app.log(f"  OK     W-Rechner (GPS): neuer W-Wert {r['w_neu']} Imp/km (km {r['km_diff_pct']:+.1f} %) uebernommen.", "ok")
+        dlg.destroy()
+
+    def _take_z():
+        r = state["res"]
+        if not r or not r["nur_zeiger_moeglich"]:
+            return
+        app.ki_data = vdo_a2.set_w_wert(app.ki_data, w_wert=r["w_alt"], zeiger_wert=r["zeiger_nur_neu"])
+        _update_ki_state(app)
+        app.log(f"  OK     W-Rechner (GPS): nur Zeiger-K={r['zeiger_nur_neu']} Imp/km (W={r['w_alt']} unveraendert) uebernommen.", "ok")
+        dlg.destroy()
+
+    b_w.config(command=_take_w)
+    b_z.config(command=_take_z)
+    for var in (v_w, v_t, v_g):
+        var.trace_add("write", _recalc)
+    _recalc()

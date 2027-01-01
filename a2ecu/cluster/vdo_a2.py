@@ -1,31 +1,41 @@
 """Audi A2 VDO Kombiinstrument (8Z0 920 xxx, D04-D06, EEPROM 93C86 = 2048 Byte).
 
-Alle Offsets und Presets sind direkt gegen 6 echte Audi-A2-VDO-Dumps verifiziert:
+Alle Offsets und Presets sind direkt gegen 7 echte Audi-A2-VDO-Dumps sowie das 192-KB-ROM (8Z0 920 931 G SW 73.00) verifiziert:
   - 8Z0 920 900 N (W1D05, 1.4 Benzin, ohne FIS, 34 L alt)
   - 8Z0 920 900 T (W1D04, 1.4 TDI 90 PS, ohne FIS, 42 L neu inv.)
   - 8Z0 920 930 P (W1D06, 1.4 AUA, FIS, 34 L alt)
+  - 8Z0 920 931 B (W1D04, 1.4 TDI, FIS, 42 L neu inv.)
   - 8Z0 920 931 D (W1D04, 1.2 TDI, FIS, 200 km/h, 34 L inv.)
   - 8Z0 920 931 G (W1D04, 1.6 FSI BAD, FIS, 42 L neu inv.)
   - 8Z0 920 950 J (W1D05, 1.4 AUA UK mph, ohne FIS, 34 L alt)
 
-Speicheraufbau (A2 VDO 93C86, 2048 Byte, 16-Bit Little-Endian):
-  0x042-0x051 : km-Stand (NUR LESEND angezeigt - keine Bearbeitung!)
-  0x0C6-0x0D3 : Tachoskala X (7x U16 LE in 1/16 km/h)
-  0x0D6-0x0E3 : Tachoskala Y (7x U16 LE Schrittmotor-Position, ~4135 = Vollanschlag)
+Vollstaendige Speicher-Map (A2 VDO 93C86, 2048 Byte, 16-Bit Little-Endian):
+  0x042-0x051 : km-Stand (8x invertiertes U16 LE, 2-km-Aufloesung - NUR LESEND!)
+  0x092-0x093 : Motor-Zusatzwort (TDI 931 B: 00 00)
+  0x0C4-0x0D3 : Tachoskala X (8x U16 LE in 1/16 km/h; Punkte 1-7 ab 0x0C6)
+  0x0D4-0x0E3 : Tachoskala Y (8x U16 LE Schritte; 0x0E0 = gedrucktes Skalenende, 0x0E2 = EU-Voreilung ~4130)
   0x108       : Motor-Typ-Flag (0x01 = Benzin, 0x03 = Diesel)
   0x10C       : Drehzahl-Kennung (0x20 = Benzin, 0x1E = Diesel)
   0x10E-0x111 : Drehzahlmesser X (2x U16 LE Stuetzstellen: TDI 2975/4955, 1.4 3966/6935, FSI 3966/7925)
-  0x112-0x117 : Drehzahlmesser Y (3x U16 LE Zeigerwinkel-Stuetzstellen)
-  0x12A-0x12B, 0x136, 0x145 : FSI-Sonderbytes (FSI: E4 00 / 98 / 98; sonst 28 01 / 20 / 20)
+  0x112-0x119 : Drehzahlmesser Y (4x U16 LE Schritte; 0x118 = individuelles Werkskalibrier-Ende ~3988-4012)
+  0x126-0x13D : Kuehlmittel-Geberkurve (6x ADC -> 6x degC*8) + FSI-Bytes 0x12A-0x12B/0x136/0x145
+  0x13F-0x14A : Kuehlmittel-Anzeige X (6x U16 LE in degC*8: Plateau vs. echt linear 60-120 degC)
+  0x14B-0x156 : Kuehlmittel-Anzeige Y (6x U16 LE Schritte; 0x155 = individuelles Werkskalibrier-Ende ~1447-1482)
   0x158-0x15B : Tank-Reserve-/Volumen-Konstanten (34 L: 20 14 00 1C; 42 L: 20 28 00 30)
   0x15E-0x16D : Tankgeber ADC-/Ohm-Stuetzstellen (8x U16 LE)
   0x16E-0x17D : Tankinhalt-Kennlinie Geber -> 1/8 Liter (8x U16 LE; alt steigend, neu/1.2TDI fallend)
-  0x180-0x18F : Tankanzeige-Skala 1/8 Liter -> Zeiger (8x U16 LE; 34 L: 0..160, 42 L: 0..336)
-  0x32A-0x38D : 100-Byte VDO ROM-Patch-Slot (D05 oft leer; D04/D06 enthalten 2 Werks-Patches 0x32A-0x35F!)
-  0x718-0x724 : Teilenummer + SW-Stand (z.B. '8Z0931G W1D04')
-  0x726-0x74F : WFS3-Kennung (3x 14 Byte identisch)
-  0x7B6-0x7C6 : Fahrgestellnummer / FIN (17 Zeichen)
-  0x7E2-0x7E7 : WFS3-PIN / Login (3x U16 LE identisch)
+  0x180-0x18F : Tankanzeige-Skala X 1/8 Liter (8x U16 LE; 34 L: 0..160, 42 L: 0..336)
+  0x190-0x19F : Tankanzeige-Skala Y Schritte (8x U16 LE; 0x19C = individuelles Werkskalibrier-Ende ~1463-1501)
+  0x1DE       : VCDS Anpassungskanal 19 (RAM $0862; Bit 6 [$40] & Bit 3 [$08] im A2-ROM frei -> 0/1/2/3xxxx)
+  0x32A-0x585 : Dual-Block VDO SW7300 ROM-Patch-Fenster (604 B -> RAM $1061-$12BC, Limit 0x0254 @ B1:$B0EC):
+                - Block 1 (ab 0x32A, 26 B auf D04/D06): FIS-Coprozessor-Patch (65C02, per UART0 obj 0x51-0x5B!)
+                - Block 2 (ab 0x344 bzw. 0x32E, bis 578 B): Haupt-MCU-Patch (max. 6 Hardware-ROM-Patch-Zellen)
+  0x586-0x70F : Feste VDO-Konstanten (0x586-0x681) + Service-/Laufzeitdaten (0x682-0x70F, unangetastet)
+  0x718-0x724 : Teilenummer + SW-Stand (z.B. '8Z0931G W1D04', NUR LESEND)
+  0x726-0x7AA : WFS3-Kennung (3x 14 B @ 0x726-0x74F) + Schluesseltabelle (NUR LESEND)
+  0x7AB-0x7AD : WFS3-Status-Modus (3x identisch: 0x04 = Mode 4 Neu, 0x06 = Mode 6 Angelernt, NUR LESEND)
+  0x7B6-0x7C6 : Fahrgestellnummer / FIN (17 Zeichen, NUR LESEND)
+  0x7E2-0x7E7 : WFS3-PIN / Login (3x U16 LE identisch, NUR LESEND)
 """
 import re
 import struct
@@ -120,15 +130,45 @@ TACHO_PRESETS = {
     },
 }
 
-# 100-Byte VDO ROM-Patch-Fenster (0x32A..0x38D, direkt vor 0x38E: 7A 16 ...)
+# 100-Byte VDO ROM-Patch-Fenster (0x32A..0x38D) & vollstaendiger ROM-Loader-Bereich (0x32A..0x585)
+# ROM 0xB0EC begrenzt die Nutzlaenge ab 0x32A auf 0x0254 (596 B) -> Ende 0x585 (RAM 0x1061..0x12BC, direkt vor $12BD!).
 PATCH_SLOT_START = 0x32A
 PATCH_SLOT_LEN = 100
+PATCH_AREA_LEN = 604              # 0x32A..0x585 (Block 1: 26 B @ 0x32A-0x343, Block 2: bis 578 B @ 0x344-0x585)
+SW7300_MAX_PAYLOAD = 0x0254       # Exaktes ROM-Loader-Limit (0x0B0EC: CMP #$02 / CMP #$54)
+
+# VCDS Anpassungskanal 19 (10.000er-Stelle ?xxxx -> EEPROM 0x01DE -> RAM $0862 Bit 6 [$40] & Bit 3 [$08]):
+# Im gesamten 192-KB-A2-ROM (8Z0 920) sind Bit 6 & Bit 3 von $0862 unbenutzt (nur Lesen/Schreiben von Kanal 19)!
+KANAL19_EEPROM_OFF = 0x01DE
+KANAL19_RAM_ADDR = 0x0862
+KANAL19_MODES = {
+    0: "0xxxx - Staging AUS (Originalzustand)",
+    1: "1xxxx - 2 Zeiger (Drehzahl + Tacho)",
+    2: "2xxxx - 4 Zeiger (Drehzahl + Tank + Temp + Tacho)",
+    3: "3xxxx - 4 Zeiger + Zeiger-/Skalenbeleuchtung bei Zuendung EIN",
+}
+
+# W-Wert & Zeiger-K-Wert (EEPROM 0x0B0 = Pruefsumme ~sum(0x0B1..0x104); 3 Audi-A2-Werkspaare @ 0x0B5..0x0C0)
+CODING_EEPROM_OFF = 0x0020
+CALIB_CS_OFF = 0x00B0
+CALIB_CS_START = 0x00B1
+CALIB_CS_LEN = 0x54               # 84 Byte: 0x0B1..0x104 (verifiziert auf 7/7 echten A2-Dumps!)
+W_A2_FACTORY = ((3673, 3619), (3729, 3674), (3857, 3800))  # (0x0B5/B7, 0x0B9/BB, 0x0BD/BF)
+
+# Funkuhr-Software-Freischaltung (EEPROM 0x01D4 Bit 5 = 0x20)
+FUNKUHR_EEPROM_OFF = 0x01D4
+FUNKUHR_BIT = 0x20
+KLEINES_FIS_VERBRAUCH_OFF = 0x0027  # 0x34 = kl. FIS ohne Verbrauch, 0x35 = Bit 0 gesetzt -> L/100 km unter Temp (900 M D06) / Voll-FIS
+KLEINES_FIS_VERBRAUCH_BIT = 0x01
 
 # Verifizierte Audi A2 D04/D06 Werks-Patches in 0x32A-0x35F (54 Byte):
-#   Block 1 (26 B, 0x32A-0x343): Sub-MCU-Patch (0x00:85DA -> JMP $11DC, B0=0xC9)
+#   Block 1 (26 B, 0x32A-0x343): Sub-MCU-Patch (931 B/G/D/P: 0x00:85DA -> JMP $11DC; 930 N D06: 0x00:DAA8/D97E)
 #   Block 2 (28 B, 0x344-0x35F): Haupt-MCU-Patch (0x00:8EC0 -> JMP $107F: STZ $0CA7; LDA #$03; TSB $0CA8; RTS, B0=0x0A)
 FACTORY_PATCH_1_A2 = bytes.fromhex(
     "c90e0800adaa02291b4cdd850085da4c0085dbdc0085dc11000f"
+)
+FACTORY_PATCH_1_930N = bytes.fromhex(
+    "4f0e08006b6d2f687e58336500daa8dc00daa91100d97e04000f"
 )
 FACTORY_PATCH_2_A2 = bytes.fromhex(
     "0a0e0a009ca70ca9030ca80c6000008ec04c008ec17f008ec210000f"
@@ -290,10 +330,203 @@ def build_sw7300_record(code: bytes, rom_patches: list) -> bytes:
     return bytes([b0]) + body
 
 
+def get_kanal19_mode(data: bytes) -> int:
+    """Liest die 10.000er-Stelle (0..3) von VCDS-Anpassungskanal 19 aus EEPROM 0x01DE (RAM $0862 Bit 6 & Bit 3)."""
+    _check_len(data)
+    v = data[KANAL19_EEPROM_OFF]
+    return (1 if (v & 0x40) else 0) + (2 if (v & 0x08) else 0)
+
+
+def set_kanal19_mode(data: bytes, mode_digit: int) -> bytes:
+    """Setzt die 10.000er-Stelle (0..3) von VCDS-Anpassungskanal 19 in EEPROM 0x01DE (laesst alle anderen Bits intakt)."""
+    _check_len(data)
+    d = int(mode_digit)
+    if d not in (0, 1, 2, 3):
+        raise ValueError(f"Kanal-19-Modus muss 0, 1, 2 oder 3 sein (erhalten: {mode_digit})")
+    out = bytearray(data)
+    v = out[KANAL19_EEPROM_OFF] & ~0x48
+    if d & 1:
+        v |= 0x40
+    if d & 2:
+        v |= 0x08
+    out[KANAL19_EEPROM_OFF] = v
+    return bytes(out)
+
+
+def calc_calib_checksum_0b0(data: bytes) -> int:
+    """Berechnet die verifizierte VDO-Kalibrier-Pruefsumme @ 0x0B0 = (~sum(0x0B1..0x104)) & 0xFF."""
+    _check_len(data)
+    return (~sum(data[CALIB_CS_START:CALIB_CS_START + CALIB_CS_LEN])) & 0xFF
+
+
+def get_coding(data: bytes) -> int:
+    """Liest die VCDS-Codierung (5-stellig dezimal, U16 LE @ 0x020)."""
+    _check_len(data)
+    return struct.unpack_from("<H", data, CODING_EEPROM_OFF)[0]
+
+
+def _active_w_pair_index(coding: int) -> int:
+    """Ordnet die VCDS-Codierung @ 0x020 dem aktiven Audi-A2-W-Wert-Paar (0..2 -> 0x0B5/B9/BD) zu."""
+    t = int(coding) // 1000
+    if t & 8:
+        return 1  # 0x0B9 / 0x0BB (z.B. 08084 FSI, 10084 1.4)
+    if t & 4:
+        return 2  # 0x0BD / 0x0BF
+    return 0      # 0x0B5 / 0x0B7 (z.B. 02070 1.2 TDI, 16060 1.4 TDI)
+
+
+def get_w_wert(data: bytes) -> dict:
+    """Liest aktiven W-Wert & Zeiger-K-Wert (Impulse/km) aus 0x0B5..0x0C0 inkl. Pruefsummenstatus 0x0B0."""
+    _check_len(data)
+    cod = get_coding(data)
+    idx = _active_w_pair_index(cod)
+    pairs = tuple(
+        (struct.unpack_from("<H", data, 0x0B5 + i * 4)[0],
+         struct.unpack_from("<H", data, 0x0B7 + i * 4)[0])
+        for i in range(3)
+    )
+    w_val, z_val = pairs[idx]
+    cs_ist = data[CALIB_CS_OFF]
+    cs_soll = calc_calib_checksum_0b0(data)
+    ist_werk = (pairs == W_A2_FACTORY)
+    return {
+        "coding": cod,
+        "pair_index": idx,
+        "w_off": 0x0B5 + idx * 4,
+        "z_off": 0x0B7 + idx * 4,
+        "w": w_val,
+        "zeiger": z_val,
+        "pairs": pairs,
+        "ist_werk": ist_werk,
+        "cs_0b0_ist": cs_ist,
+        "cs_0b0_soll": cs_soll,
+        "cs_0b0_ok": (cs_ist == cs_soll),
+    }
+
+
+def set_w_wert(data: bytes, w_wert: int = None, zeiger_wert: int = None) -> bytes:
+    """Setzt W-Wert (2000..9999 Impulse/km) & optional eigenen Zeiger-K-Wert (+/- 5 %) inkl. 0x0B0-Pruefsumme.
+
+    w_wert=None und zeiger_wert=None stellt die Audi-A2-Werkswerte (3673/3619, 3729/3674, 3857/3800) wieder her.
+    """
+    _check_len(data)
+    out = bytearray(data)
+    if w_wert is None and zeiger_wert is None:
+        for i, (wf, zf) in enumerate(W_A2_FACTORY):
+            struct.pack_into("<HH", out, 0x0B5 + i * 4, wf, zf)
+    else:
+        if w_wert is None:
+            w_wert = get_w_wert(data)["w"]
+        w_val = int(w_wert)
+        if not (2000 <= w_val <= 9999):
+            raise ValueError(f"W-Wert muss zwischen 2000 und 9999 Impulsen/km liegen (erhalten: {w_val})")
+        idx = _active_w_pair_index(get_coding(data))
+        w_ref, z_ref = W_A2_FACTORY[idx]
+        if zeiger_wert is None:
+            z_val = int(round(w_val * z_ref / w_ref))
+        else:
+            z_val = int(zeiger_wert)
+            lo = int(round(w_val * 0.94))
+            hi = int(round(w_val * 1.06))
+            if not (lo <= z_val <= hi):
+                raise ValueError(
+                    f"Zeiger-Wert {z_val} weicht zu stark vom W-Wert {w_val} ab (erlaubt: {lo}..{hi}, ca. +/-5 %)"
+                )
+        for i, (wf, zf) in enumerate(W_A2_FACTORY):
+            wi = int(round(w_val * wf / w_ref))
+            zi = int(round(z_val * zf / z_ref)) if zeiger_wert is not None else int(round(wi * zf / wf))
+            struct.pack_into("<HH", out, 0x0B5 + i * 4, max(1000, min(65000, wi)), max(1000, min(65000, zi)))
+    out[CALIB_CS_OFF] = calc_calib_checksum_0b0(bytes(out))
+    return bytes(out)
+
+
+def get_funkuhr(data: bytes) -> bool:
+    """Liest das Funkuhr-Freischaltbit (EEPROM 0x01D4 Bit 5 = 0x20)."""
+    _check_len(data)
+    return bool(data[FUNKUHR_EEPROM_OFF] & FUNKUHR_BIT)
+
+
+def set_funkuhr(data: bytes, enabled: bool) -> bytes:
+    """Aktiviert oder deaktiviert die Funkuhr-Software-Freischaltung (EEPROM 0x01D4 Bit 5 = 0x20)."""
+    _check_len(data)
+    out = bytearray(data)
+    if enabled:
+        out[FUNKUHR_EEPROM_OFF] |= FUNKUHR_BIT
+    else:
+        out[FUNKUHR_EEPROM_OFF] &= (~FUNKUHR_BIT) & 0xFF
+    return bytes(out)
+
+
+def get_kleines_fis_verbrauch(data: bytes) -> bool:
+    """Liest das Bordcomputer-/L/100km-Flag im kleinen FIS (EEPROM 0x0027 Bit 0: 0x34=aus, 0x35=ein)."""
+    _check_len(data)
+    return bool(data[KLEINES_FIS_VERBRAUCH_OFF] & KLEINES_FIS_VERBRAUCH_BIT)
+
+
+def set_kleines_fis_verbrauch(data: bytes, enabled: bool) -> bytes:
+    """Schaltet L/100 km unter der Temperatur im kleinen FIS (8Z0 920 900 M D06) via EEPROM 0x0027 Bit 0."""
+    _check_len(data)
+    out = bytearray(data)
+    if enabled:
+        out[KLEINES_FIS_VERBRAUCH_OFF] |= KLEINES_FIS_VERBRAUCH_BIT
+    else:
+        out[KLEINES_FIS_VERBRAUCH_OFF] &= (~KLEINES_FIS_VERBRAUCH_BIT) & 0xFF
+    return bytes(out)
+
+
+def detect_fis_variant(data: bytes) -> str:
+    """Erkennt die FIS-Coprozessor-Variante fuer Block-1-Patches: '931b_d04', '930n_d06', '900m_d06' oder 'd05_ohne'."""
+    _check_len(data)
+    hdr = data[0x710:0x730]
+    area = data[PATCH_SLOT_START:PATCH_SLOT_START + PATCH_AREA_LEN]
+    parsed = parse_sw7300_slot(area)
+    b1_patches = parsed["block1"]["patches"] if (parsed["ok"] and parsed["block1"]["status"] == "ok") else []
+    if b"8Z0930N" in hdr or any(b == 0 and a == 0xDAA8 for b, a, _ in b1_patches):
+        return "930n_d06"
+    if b"8Z0900M" in hdr or any(b == 3 and a == 0x5BDE for b, a, _ in b1_patches):
+        return "900m_d06"
+    if b"8Z093" in hdr or any(b == 0 and a == 0x85DA for b, a, _ in b1_patches):
+        return "931b_d04"
+    return "d05_ohne"
+
+
+def calc_w_wert_gps(w_alt: int, tacho_kmh: float, gps_kmh: float, z_alt: int = None) -> dict:
+    """Berechnet aus Tacho-Tempo vs. GPS-Tempo den korrigierten W-Wert (Impulse/km) und optional 'Nur Zeiger' (+/-5 %)."""
+    w0 = int(w_alt)
+    if not (2000 <= w0 <= 9999):
+        raise ValueError("Aktueller W-Wert muss zwischen 2000 und 9999 Impulsen/km liegen.")
+    vt = float(tacho_kmh)
+    vg = float(gps_kmh)
+    if not (20.0 <= vt <= 250.0 and 20.0 <= vg <= 250.0):
+        raise ValueError("Bitte beide Geschwindigkeiten zwischen 20 und 250 km/h angeben.")
+    ratio = vt / vg
+    if not (0.70 <= ratio <= 1.45):
+        raise ValueError("Tacho- und GPS-Wert liegen zu weit auseinander (>30 % Abweichung).")
+    w_neu = int(round(w0 * ratio))
+    if not (2000 <= w_neu <= 9999):
+        raise ValueError(f"Berechneter W-Wert {w_neu} liegt ausserhalb 2000..9999.")
+    km_diff_pct = (w0 / float(w_neu) - 1.0) * 100.0
+    z_ref = int(z_alt) if z_alt is not None else w0
+    z_neu = int(round(z_ref * ratio))
+    lo_z = int(round(w0 * 0.94))
+    hi_z = int(round(w0 * 1.06))
+    return {
+        "w_alt": w0,
+        "w_neu": w_neu,
+        "km_diff_pct": km_diff_pct,
+        "zeiger_nur_neu": z_neu,
+        "nur_zeiger_moeglich": (lo_z <= z_neu <= hi_z),
+        "lo_z": lo_z,
+        "hi_z": hi_z,
+    }
+
+
 def parse_sw7300_slot(slot: bytes) -> dict:
-    """Prueft und zerlegt das 100-Byte-Patch-Fenster 0x32A-0x38D exakt wie ROM 0xAF60-0xB1BF."""
-    if len(slot) != PATCH_SLOT_LEN:
-        raise ValueError(f"Patch-Slot muss exakt {PATCH_SLOT_LEN} Bytes lang sein")
+    """Prueft und zerlegt das Patch-Fenster ab 0x32A (100 B oder 604 B) exakt wie ROM 0xAF60-0xB1BF."""
+    if not (PATCH_SLOT_LEN <= len(slot) <= PATCH_AREA_LEN):
+        raise ValueError(
+            f"Patch-Slot muss zwischen {PATCH_SLOT_LEN} und {PATCH_AREA_LEN} Bytes lang sein (erhalten: {len(slot)})"
+        )
 
     def _parse_one(pos: int):
         if pos + 4 > len(slot):
@@ -325,6 +558,7 @@ def parse_sw7300_slot(slot: bytes) -> dict:
             "ram": SW7300_RAM_BASE + pos,
             "code_ram": SW7300_RAM_BASE + pos + 4,
             "size": len(raw),
+            "payload_len": payload_len,
             "b0": b0,
             "b1": b1,
             "code": code,
@@ -340,6 +574,12 @@ def parse_sw7300_slot(slot: bytes) -> dict:
     r2 = _parse_one(b2_pos)
     if r2["status"] == "fehler":
         return {"ok": False, "block1": r1, "block2": r2}
+    tot_payload = r1.get("payload_len", 0) + r2.get("payload_len", 0)
+    if tot_payload > SW7300_MAX_PAYLOAD:
+        return {
+            "ok": False, "block1": r1,
+            "block2": {"status": "fehler", "grund": f"Nutzlaenge {tot_payload} > ROM-Limit {SW7300_MAX_PAYLOAD}"},
+        }
     return {"ok": True, "block1": r1, "block2": r2}
 
 
@@ -385,11 +625,178 @@ def _build_compact_staging_code(up_ticks: int = 0x28, target: int = STAGING_A2_T
     return code
 
 
-def verify_staging_65c02(slot: bytes) -> dict:
-    """Fuehrt einen echten 65C02-Befehls-Selbsttest fuer ein erzeugtes 100-Byte-SW7300-Patch-Fenster aus.
+def _asm_65c02(base_pc: int, ops: list) -> bytes:
+    """Kleiner 2-Pass-65C02-Assembler fuer relokierbaren Staging-Code (automatische Sprung-Offsets)."""
+    labels = {}
+    for pass_no in (0, 1):
+        pc = base_pc
+        out = bytearray()
+        for item in ops:
+            if isinstance(item, str):
+                labels[item] = pc
+                continue
+            kind = item[0]
+            if kind == "raw":
+                b = bytes(item[1])
+                out.extend(b)
+                pc += len(b)
+            elif kind == "br":
+                opc, lbl = item[1], item[2]
+                if pass_no == 0:
+                    out.extend((opc, 0))
+                else:
+                    rel = labels[lbl] - (pc + 2)
+                    if not (-128 <= rel <= 127):
+                        raise ValueError(f"65C02-Branch '{lbl}' ausserhalb Bereich ({rel})")
+                    out.extend((opc, rel & 0xFF))
+                pc += 2
+            elif kind == "abs":
+                opc, lbl, delta = item[1], item[2], (item[3] if len(item) > 3 else 0)
+                addr = (labels[lbl] + delta) if pass_no == 1 else base_pc
+                out.extend((opc, addr & 0xFF, (addr >> 8) & 0xFF))
+                pc += 3
+            else:
+                raise ValueError(f"Unbekannter ASM-Eintrag: {item}")
+    return bytes(out)
 
-    Prueft ROM-Loader-Regeln (0xAF60-0xB1BF), Block-2-Werkspatch (falls vorhanden) und den Staging-Ablauf
-    (Kl.15 AUS -> Reset, X!=8 -> Durchlauf, X==8 -> Hochlauf bis Maximum, Ruecklauf auf 0, Abschluss).
+
+def _build_kanal19_staging_code(up_ticks: int = 0x28, targets: tuple = STAGING_A2_TARGETS,
+                                code_ram: int = 0x1088) -> bytes:
+    """Erzeugt 65C02-Staging-Code fuer Hook $6F51 (im 578-B-Fenster 0x344-0x585, BEIDE Werks-Patches bleiben!).
+
+    Liest live VCDS-Anpassungskanal 19 aus RAM $0862 (EEPROM 0x01DE, Bit 6=$40 & Bit 3=$08, im A2-ROM unbenutzt):
+      - 0xxxx ($00): Staging AUS (Originalzustand)
+      - 1xxxx ($40): 2 Zeiger (Drehzahl + Tacho, mit individuellen 16-Bit-Endpunkten)
+      - 2xxxx ($08): 4 Zeiger (Drehzahl + Tank + Temp + Tacho, alle 4 mit individuellen 16-Bit-Endpunkten)
+      - 3xxxx ($48): 4 Zeiger + weiches Fade-In & Dauerlicht fuer Zeiger ($0CD4/$1F50) & Skalen ($1F51)
+                     bei Zuendung EIN (nur wenn Kl.58d/Standlicht AUS: $0F83==0 bzw. $0CD6==0; bei Licht EIN
+                     uebernimmt der Serien-Dimmer nahtlos; bei Zuendung AUS oder Moduswechsel sauber aus!)
+    """
+    if not (0x10 <= up_ticks <= 0x60):
+        raise ValueError("up_ticks muss zwischen 0x10 und 0x60 liegen")
+    if len(targets) != 4:
+        raise ValueError("targets braucht exakt 4 Werte: (RPM, Tank, Temp, Tacho)")
+    t_vals = [int(v) for v in targets]
+    for v in t_vals:
+        if not (0 <= v <= 0x1200):
+            raise ValueError(f"Ziel-Schrittwert {v} ausserhalb 0..4608")
+    up_steps = max(4, min(20, int(round(up_ticks / 4.0))))
+    up_thresh = 30 - up_steps + 1  # $12E1 in [up_thresh..30] -> UP, [1..up_thresh-1] -> DOWN
+    tbl_bytes = struct.pack("<4H", *t_vals)
+
+    ops = [
+        ("raw", (0xE0, 0x08)),                # CPX #$08          Normalbetrieb Kl.15 EIN?
+        ("br",  0xF0, "is_kl15"),             # BEQ is_kl15
+        ("abs", 0x4C, "off_clean"),           # JMP off_clean     Kl.15 AUS / Uebergang -> Licht sauber aus
+        "is_kl15",
+        ("raw", (0xAD, 0x62, 0x08)),          # LDA $0862         Kanal 19 (EEPROM 0x01DE)
+        ("raw", (0x29, 0x48)),                # AND #$48          Bit 6 ($40) & Bit 3 ($08)
+        ("br",  0xD0, "mode_on"),             # BNE mode_on
+        ("abs", 0x4C, "off_clean"),           # JMP off_clean     0xxxx -> Staging AUS & Licht sauber aus
+        "mode_on",
+        ("raw", (0xC9, 0x48)),                # CMP #$48          3xxxx (4 Zeiger + Zeiger-/Skalenlicht)?
+        ("br",  0xD0, "no_light"),            # BNE no_light      1xxxx / 2xxxx -> eigenes Licht sicher aus
+
+        # --- Modus 3xxxx: Fade-In beim Hochlauf ($10..$F0), danach dauerhaft $FE (nur wenn Kl.58d AUS!) ---
+        ("raw", (0xA0, 0xFE)),                # LDY #$FE          Standard: volle Helligkeit ($FE)
+        ("raw", (0xAD, 0xE1, 0x12)),          # LDA $12E1         ROM Kl.15-EIN-Timer (30..1, 0=fertig)
+        ("raw", (0xC9, up_thresh)),           # CMP #up_thresh    noch im Hochlauf ($12E1 >= up_thresh)?
+        ("br",  0x90, "apply_l"),             # BCC apply_l       nein (Ruecklauf / fertig) -> Y=$FE (100 %)
+        ("raw", (0x38, 0xA9, 0x1F)),          # SEC; LDA #$1F     31 - $12E1 = 1..up_steps
+        ("raw", (0xED, 0xE1, 0x12)),          # SBC $12E1
+        ("raw", (0xC9, 0x08)),                # CMP #$08          >= 8? (reicht exakt bis Skalen-Spitze ~0,54 s)
+        ("br",  0xB0, "apply_l"),             # BCS apply_l       ja -> Y=$FE (100 %)
+        ("raw", (0x0A, 0x0A, 0x0A, 0x0A, 0x0A)),  # 5x ASL A      A = 0x20, 0x40, ..., 0xE0 (weiches Aufblenden!)
+        ("raw", (0xA8,)),                     # TAY
+        "apply_l",
+        ("raw", (0xAD, 0x83, 0x0F)),          # LDA $0F83         Serien-Zeiger-Dimmer (Kl.58d) aktiv?
+        ("br",  0xD0, "chk_sc_on"),           # BNE chk_sc_on     ja -> Serien-Dimmer nicht ueberschreiben
+        ("raw", (0x8C, 0xD4, 0x0C)),          # STY $0CD4         Zeiger-RAM-PWM
+        ("raw", (0x8C, 0x50, 0x1F)),          # STY $1F50         Zeiger-Hardware-PWM 0
+        "chk_sc_on",
+        ("raw", (0xAD, 0xD6, 0x0C)),          # LDA $0CD6         Serien-Skalen-Dimmer (Kl.58d) aktiv?
+        ("br",  0xD0, "do_stag"),             # BNE do_stag       ja -> Serien-Dimmer nicht ueberschreiben
+        ("raw", (0x8C, 0x51, 0x1F)),          # STY $1F51         Skalen-Hardware-PWM 1 (laesst CAN-$0A9A in Ruhe!)
+        ("br",  0x80, "do_stag"),             # BRA do_stag
+
+        "no_light",
+        # 1xxxx / 2xxxx: falls Live-Wechsel von 3xxxx weg & Kl.58d AUS -> eigenes Licht sofort sauber aus
+        ("raw", (0xAD, 0x83, 0x0F)),          # LDA $0F83
+        ("br",  0xD0, "nl_sc"),               # BNE nl_sc
+        ("raw", (0x9C, 0xD4, 0x0C)),          # STZ $0CD4
+        ("raw", (0x9C, 0x50, 0x1F)),          # STZ $1F50
+        "nl_sc",
+        ("raw", (0xAD, 0xD6, 0x0C)),          # LDA $0CD6
+        ("br",  0xD0, "do_stag"),             # BNE do_stag
+        ("raw", (0x9C, 0x51, 0x1F)),          # STZ $1F51
+
+        "do_stag",
+        ("raw", (0xAD, 0xE1, 0x12)),          # LDA $12E1         Staging-Timer (30..1, 0=fertig)
+        ("br",  0xF0, "done_jmp"),            # BEQ done_jmp      0 -> Staging beendet -> Normalbetrieb
+        ("raw", (0xC9, up_thresh)),           # CMP #up_thresh    C=1 (UP), C=0 (DOWN)
+        ("raw", (0x08,)),                     # PHP               Carry auf Stack retten
+        ("raw", (0xA9, 0x08)),                # LDA #$08          Bit 3 ($08): 0=1xxxx (2Z), 1=2xxxx/3xxxx (4Z)
+        ("raw", (0x2C, 0x62, 0x08)),          # BIT $0862
+        ("br",  0xF0, "two_z"),               # BEQ two_z         1xxxx -> nur Drehzahl + Tacho
+
+        # --- 4 Zeiger ($12D6..$12DD = 8 Bytes: RPM, Tank, Temp, Tacho) ---
+        ("raw", (0x28,)),                     # PLP               Carry wiederherstellen
+        ("raw", (0xA0, 0x07)),                # LDY #$07
+        "loop4",
+        ("raw", (0xA9, 0x00)),                # LDA #$00          DOWN -> 0x00
+        ("br",  0x90, "wr4"),                 # BCC wr4
+        ("abs", 0xB9, "tbl", 0),              # LDA tbl,Y         UP -> kalibriertes Zielbyte
+        "wr4",
+        ("raw", (0x99, 0xD6, 0x12)),          # STA $12D6,Y
+        ("raw", (0x88,)),                     # DEY
+        ("br",  0x10, "loop4"),               # BPL loop4
+        ("br",  0x80, "done_jmp"),            # BRA done_jmp
+
+        "two_z",
+        # --- 2 Zeiger (RPM $12D6/$12D7 + Tacho $12DC/$12DD) ---
+        ("raw", (0x28,)),                     # PLP
+        ("br",  0xB0, "two_up"),              # BCS two_up
+        ("raw", (0x9C, 0xD6, 0x12)),          # STZ $12D6
+        ("raw", (0x9C, 0xD7, 0x12)),          # STZ $12D7
+        ("raw", (0x9C, 0xDC, 0x12)),          # STZ $12DC
+        ("raw", (0x9C, 0xDD, 0x12)),          # STZ $12DD
+        ("br",  0x80, "done_jmp"),            # BRA done_jmp
+        "two_up",
+        ("abs", 0xAD, "tbl", 0),              # LDA tbl+0 (RPM lo)
+        ("raw", (0x8D, 0xD6, 0x12)),          # STA $12D6
+        ("abs", 0xAD, "tbl", 1),              # LDA tbl+1 (RPM hi)
+        ("raw", (0x8D, 0xD7, 0x12)),          # STA $12D7
+        ("abs", 0xAD, "tbl", 6),              # LDA tbl+6 (Tacho lo)
+        ("raw", (0x8D, 0xDC, 0x12)),          # STA $12DC
+        ("abs", 0xAD, "tbl", 7),              # LDA tbl+7 (Tacho hi)
+        ("raw", (0x8D, 0xDD, 0x12)),          # STA $12DD
+        ("br",  0x80, "done_jmp"),            # BRA done_jmp
+
+        "off_clean",
+        # Kl.15 AUS oder Kanal 19 = 0xxxx: eigenes Licht sauber abschalten (nur wenn Kl.58d AUS!)
+        ("raw", (0xAD, 0x83, 0x0F)),          # LDA $0F83
+        ("br",  0xD0, "off_sc"),              # BNE off_sc
+        ("raw", (0x9C, 0xD4, 0x0C)),          # STZ $0CD4
+        ("raw", (0x9C, 0x50, 0x1F)),          # STZ $1F50
+        "off_sc",
+        ("raw", (0xAD, 0xD6, 0x0C)),          # LDA $0CD6
+        ("br",  0xD0, "done_jmp"),            # BNE done_jmp
+        ("raw", (0x9C, 0x51, 0x1F)),          # STZ $1F51
+
+        "done_jmp",
+        ("raw", (0x7C, 0xD8, 0x78)),          # JMP ($78D8,X)     Original-Dispatcher (X unveraendert!)
+
+        "tbl",
+        ("raw", tbl_bytes),                   # 8-Byte Ziel-Tabelle (RPM, Tank, Temp, Tacho; U16 LE)
+    ]
+    return _asm_65c02(code_ram, ops)
+
+
+def verify_staging_65c02(slot: bytes) -> dict:
+    """Fuehrt einen echten 65C02-Befehls-Selbsttest fuer ein SW7300-Patch-Fenster (100 B oder 604 B) aus.
+
+    Prueft ROM-Loader-Regeln (0xAF60-0xB1BF), Block-2-Werkspatch (falls vorhanden) und den kompletten Staging-Ablauf;
+    bei Kanal-19-Code zusaetzlich ALLE 4 VCDS-Modi (0xxxx Aus, 1xxxx 2Z, 2xxxx 4Z, 3xxxx 4Z+Fade-In-Licht + Kl.58d-Vorrang).
     """
     parsed = parse_sw7300_slot(slot)
     if not parsed["ok"]:
@@ -410,8 +817,9 @@ def verify_staging_65c02(slot: bytes) -> dict:
         if bank == 0:
             mem[addr] = val
 
-    def _run(pc_start: int, x_in: int = 8, max_steps: int = 200):
+    def _run(pc_start: int, x_in: int = 8, max_steps: int = 240):
         pc, a, x, y = pc_start, 0, x_in, 0
+        sp = []
         fl = {"C": 0, "Z": 0, "V": 0, "N": 0}
         def _nz(v):
             v &= 0xFF
@@ -422,13 +830,26 @@ def verify_staging_65c02(slot: bytes) -> dict:
             return off - 256 if off >= 128 else off
         for _ in range(max_steps):
             if pc in (0x7099, 0x7086):
+                if sp:
+                    raise RuntimeError("65C02-Selbsttest: Stack nicht ausgeglichen")
                 return "stepper_ok", pc
             if pc == 0x7184:
+                if sp:
+                    raise RuntimeError("65C02-Selbsttest: Stack nicht ausgeglichen")
                 return "off_ok", pc
             op = mem[pc]
             pc = (pc + 1) & 0xFFFF
             if op == 0x60:
                 return "rts", pc
+            elif op == 0x08:
+                sp.append(fl.copy())
+            elif op == 0x28:
+                if not sp:
+                    raise RuntimeError("65C02-Selbsttest: Stack-Underflow bei PLP")
+                fl.update(sp.pop())
+            elif op == 0x0A:
+                fl["C"] = int((a & 0x80) != 0)
+                a = _nz(a << 1)
             elif op == 0x4C:
                 pc = mem[pc] | (mem[pc + 1] << 8)
             elif op == 0x7C:
@@ -436,6 +857,10 @@ def verify_staging_65c02(slot: bytes) -> dict:
                 pc = mem[ea] | (mem[ea + 1] << 8)
             elif op == 0x24:
                 v = mem[mem[pc]]; pc += 1
+                fl["Z"] = int((a & v) == 0); fl["V"] = int((v & 0x40) != 0); fl["N"] = int((v & 0x80) != 0)
+            elif op == 0x2C:
+                ea = mem[pc] | (mem[pc + 1] << 8); pc += 2
+                v = mem[ea]
                 fl["Z"] = int((a & v) == 0); fl["V"] = int((v & 0x40) != 0); fl["N"] = int((v & 0x80) != 0)
             elif op == 0xA5:
                 a = _nz(mem[mem[pc]]); pc += 1
@@ -462,6 +887,11 @@ def verify_staging_65c02(slot: bytes) -> dict:
             elif op == 0xE9:
                 imm = mem[pc]; pc += 1
                 res = a - imm - (1 - fl["C"])
+                fl["C"] = int(res >= 0)
+                a = _nz(res)
+            elif op == 0xED:
+                ea = mem[pc] | (mem[pc + 1] << 8); pc += 2
+                res = a - mem[ea] - (1 - fl["C"])
                 fl["C"] = int(res >= 0)
                 a = _nz(res)
             elif op == 0xC9:
@@ -543,14 +973,125 @@ def verify_staging_65c02(slot: bytes) -> dict:
     use_jt = SW7300_JT_RUN_HOOK in patch_addrs
     if not use_jt and SW7300_STEPPER_HOOK not in patch_addrs:
         raise ValueError("Staging-Hook 0x6F51 / 0x78E0 fehlt in Block 2")
+
     def _rom_tick_timers():
-        # Exaktes ROM-Verhalten 0x6F25-0x6F38: $12DE zaehlt 3..0, bei 0 wird $12E1 um 1 dekrementiert
         if mem[0x12DE] == 0:
             mem[0x12DE] = 3
             if mem[0x12E1] > 0:
                 mem[0x12E1] -= 1
         else:
             mem[0x12DE] -= 1
+
+    is_kanal19 = b"\x62\x08" in r2["code"]
+
+    if is_kanal19:
+        # 1) Modus 0xxxx ($0862 & $48 == $00): Staging AUS, Licht AUS
+        mem[KANAL19_RAM_ADDR] = 0xB5  # Bit 5 (FIS) = 1, Bit 6 = 0, Bit 3 = 0
+        mem[0x0F83] = 0; mem[0x0CD6] = 0; mem[0x0CD4] = 0xFE; mem[0x1F50] = 0xFE; mem[0x1F51] = 0xFE
+        mem[0x63] = 0x40; mem[0x12E1] = 0x1E; mem[0x12DE] = 0x03
+        mem[0x12D6:0x12DE] = bytes(8)
+        for _ in range(40):
+            _rom_tick_timers()
+            st, _ = _run(SW7300_STEPPER_HOOK, x_in=8)
+            if st != "stepper_ok" or any(mem[0x12D6:0x12DE]):
+                raise ValueError("Kanal-19-Selbsttest (0xxxx AUS): Zeiger duerfen sich nicht bewegen")
+        if mem[0x0CD4] != 0 or mem[0x1F50] != 0 or mem[0x1F51] != 0:
+            raise ValueError("Kanal-19-Selbsttest (0xxxx AUS): Beleuchtung wurde nicht abgeschaltet")
+
+        # 2) Modus 1xxxx ($0862 & $48 == $40): nur 2 Zeiger (RPM + Tacho)
+        mem[KANAL19_RAM_ADDR] = 0xF5
+        mem[0x12E1] = 0x1E; mem[0x12DE] = 0x03; mem[0x12D6:0x12DE] = bytes(8)
+        p1 = [0, 0, 0, 0]
+        for _ in range(160):
+            _rom_tick_timers()
+            st, _ = _run(SW7300_STEPPER_HOOK, x_in=8)
+            if st != "stepper_ok":
+                raise ValueError("Kanal-19-Selbsttest (1xxxx): Sprungziel verfehlt")
+            vals = struct.unpack_from("<4H", mem, 0x12D6)
+            for i in range(4):
+                p1[i] = max(p1[i], vals[i])
+        if p1[0] < 0x0800 or p1[3] < 0x0800 or p1[1] != 0 or p1[2] != 0:
+            raise ValueError(f"Kanal-19-Selbsttest (1xxxx 2Z) fehlgeschlagen: {p1}")
+
+        # 3) Modus 2xxxx ($0862 & $48 == $08): alle 4 Zeiger, Licht bleibt AUS
+        mem[KANAL19_RAM_ADDR] = 0xBD
+        mem[0x12E1] = 0x1E; mem[0x12DE] = 0x03; mem[0x12D6:0x12DE] = bytes(8)
+        p2 = [0, 0, 0, 0]
+        for _ in range(160):
+            _rom_tick_timers()
+            st, _ = _run(SW7300_STEPPER_HOOK, x_in=8)
+            if st != "stepper_ok":
+                raise ValueError("Kanal-19-Selbsttest (2xxxx): Sprungziel verfehlt")
+            vals = struct.unpack_from("<4H", mem, 0x12D6)
+            for i in range(4):
+                p2[i] = max(p2[i], vals[i])
+            if mem[0x1F50] != 0 or mem[0x1F51] != 0:
+                raise ValueError("Kanal-19-Selbsttest (2xxxx): Beleuchtung darf nicht eingeschaltet sein")
+        if p2[0] < 0x0800 or p2[3] < 0x0800 or p2[1] == 0 or p2[2] == 0:
+            raise ValueError(f"Kanal-19-Selbsttest (2xxxx 4Z) fehlgeschlagen: {p2}")
+
+        # 4) Modus 3xxxx ($0862 & $48 == $48): alle 4 Zeiger + Fade-In + Dauerlicht + Kl.58d-Vorrang + Kl.15-AUS-Reset
+        mem[KANAL19_RAM_ADDR] = 0xFD
+        mem[0x0F83] = 0; mem[0x0CD6] = 0; mem[0x0CD4] = 0; mem[0x1F50] = 0; mem[0x1F51] = 0
+        mem[0x12E1] = 0x1E; mem[0x12DE] = 0x03; mem[0x12D6:0x12DE] = bytes(8)
+        pwm_trace = []
+        peak_rpm = peak_fuel = peak_temp = peak_speed = 0
+        for _ in range(180):
+            _rom_tick_timers()
+            st, _ = _run(SW7300_STEPPER_HOOK, x_in=8)
+            if st != "stepper_ok":
+                raise ValueError("Kanal-19-Selbsttest (3xxxx): Sprungziel verfehlt")
+            rp, fl_v, tp, sp_v = struct.unpack_from("<4H", mem, 0x12D6)
+            peak_rpm = max(peak_rpm, rp); peak_fuel = max(peak_fuel, fl_v)
+            peak_temp = max(peak_temp, tp); peak_speed = max(peak_speed, sp_v)
+            pwm_trace.append((mem[0x1F50], mem[0x1F51]))
+        if min(p[0] for p in pwm_trace[:8]) >= 0xFE or pwm_trace[-1] != (0xFE, 0xFE):
+            raise ValueError(f"Kanal-19-Selbsttest (3xxxx Fade-In/Dauerlicht) fehlgeschlagen: {pwm_trace[:5]}..{pwm_trace[-1]}")
+        # Kl.58d Stand-/Abblendlicht EIN -> Serien-Dimmer darf NICHT ueberschrieben werden!
+        mem[0x0F83] = 0x66; mem[0x0CD4] = 0x66; mem[0x1F50] = 0x66
+        mem[0x0CD6] = 0x55; mem[0x1F51] = 0x55
+        _run(SW7300_STEPPER_HOOK, x_in=8)
+        if mem[0x0CD4] != 0x66 or mem[0x1F50] != 0x66 or mem[0x1F51] != 0x55:
+            raise ValueError("Kanal-19-Selbsttest (3xxxx): Serien-Dimmer (Kl.58d) wurde ueberschrieben")
+        # Kl.15 AUS mit Standlicht EIN -> Standlicht bleibt unberuehrt
+        _run(SW7300_STEPPER_HOOK, x_in=0x18)
+        if mem[0x1F50] != 0x66 or mem[0x1F51] != 0x55:
+            raise ValueError("Kanal-19-Selbsttest (3xxxx): Standlicht bei Kl.15 AUS wurde geloescht")
+        # Kl.15 AUS mit Standlicht AUS -> Licht sofort sauber AUS
+        mem[0x0F83] = 0; mem[0x0CD6] = 0
+        _run(SW7300_STEPPER_HOOK, x_in=0x18)
+        if mem[0x0CD4] != 0 or mem[0x1F50] != 0 or mem[0x1F51] != 0:
+            raise ValueError("Kanal-19-Selbsttest (3xxxx): Licht bei Kl.15 AUS blieb haengen")
+        # Schnell-Neustart mit laufendem Motor (Leerlauf 0x01E5) in Modus 3xxxx
+        mem[0x63] = 0x40; mem[0x12E1] = 0x1E; mem[0x12DE] = 0x03
+        saw_up = saw_down_zero = False
+        for _ in range(260):
+            _rom_tick_timers()
+            struct.pack_into("<H", mem, 0x12D6, 0x01E5)
+            _run(SW7300_STEPPER_HOOK, x_in=8)
+            rp_now = struct.unpack_from("<H", mem, 0x12D6)[0]
+            if rp_now >= 0x0800:
+                if rp_now > peak_rpm:
+                    raise ValueError(f"Kanal-19-Selbsttest: Leerlauf-Ueberschlag (0x{rp_now:04X} > 0x{peak_rpm:04X})")
+                saw_up = True
+            elif saw_up and rp_now == 0x0000:
+                saw_down_zero = True
+                break
+        if not saw_up or not saw_down_zero:
+            raise ValueError("Kanal-19-Selbsttest: Schnell-Neustart fehlgeschlagen")
+        return {
+            "ok": True,
+            "ist_kanal19": True,
+            "hat_werkspatch_1": parsed["block1"]["status"] == "ok",
+            "hat_werkspatch_2": has_fp2,
+            "block2_b0": r2["b0"],
+            "block2_slots": len(r2["patches"]),
+            "total_bytes": r2["pos"] + r2["size"],
+            "peak_rpm": peak_rpm,
+            "peak_temp": peak_temp,
+            "peak_fuel": peak_fuel,
+            "peak_speed": peak_speed,
+        }
 
     mem[0x63] = 0x00
     mem[0x12D6:0x12DE] = bytes(8)
@@ -617,10 +1158,12 @@ def verify_staging_65c02(slot: bytes) -> dict:
 
     return {
         "ok": True,
+        "ist_kanal19": False,
         "hat_werkspatch_1": parsed["block1"]["status"] == "ok",
         "hat_werkspatch_2": has_fp2,
         "block2_b0": r2["b0"],
         "block2_slots": len(r2["patches"]),
+        "total_bytes": r2["pos"] + r2["size"],
         "peak_rpm": peak_rpm,
         "peak_temp": peak_temp,
         "peak_fuel": peak_fuel,
@@ -631,23 +1174,66 @@ def verify_staging_65c02(slot: bytes) -> dict:
 def build_staging_slot(existing_slot: bytes, mode: str = "kompakt", up_ticks: int = 0x28,
                        max_hi: int = None, overwrite_factory: bool = False,
                        targets: tuple = None, target: int = None) -> tuple:
-    """Generiert ein 100-Byte-Patch-Fenster (0x32A-0x38D) inkl. 65C02-Selbsttest.
+    """Generiert ein SW7300-Patch-Fenster (0x32A-0x38D oder 0x32A-0x585) inkl. 65C02-Selbsttest.
 
     mode:
-      - 'kompakt' : Drehzahl + Tacho mit frei waehlbarem 16-Bit-Endpunkt `target` (Standard: 3988);
-                    behaelt auf A2 D04/D06 BEIDE originalen Werks-Patches (Block 1 + Block 2) in 100/100 B!
-      - 'alle4'   : SW7300-Patch fuer alle 4 Zeiger mit frei waehlbaren 16-Bit-Zielschritten targets=(rpm,tank,temp,tacho).
-    Gibt (slot_100b, selfcheck_info) zurueck.
+      - 'kanal19' : VCDS-Anpassungskanal-19-Staging (0xxxx Aus / 1xxxx 2Z / 2xxxx 4Z / 3xxxx 4Z+Licht) im
+                    578-B-Block-2-Bereich (0x344-0x585) -> BEIDE A2-Werks-Patches bleiben 100 % erhalten!
+      - 'kompakt' : Drehzahl + Tacho mit frei waehlbarem 16-Bit-Endpunkt `target` (Standard: 3988) in 100/100 B;
+                    behaelt auf A2 D04/D06 BEIDE originalen Werks-Patches (Block 1 + Block 2)!
+      - 'alle4'   : Klassischer 100-B-SW7300-Patch fuer alle 4 Zeiger mit targets=(rpm,tank,temp,tacho).
+    Gibt (slot_bytes, selfcheck_info) zurueck.
     """
-    if len(existing_slot) != PATCH_SLOT_LEN:
-        raise ValueError(f"Patch-Slot muss {PATCH_SLOT_LEN} Bytes lang sein")
-    if mode not in ("kompakt", "alle4"):
-        raise ValueError(f"Unbekannter Staging-Modus '{mode}' (erlaubt: kompakt, alle4)")
+    if not (PATCH_SLOT_LEN <= len(existing_slot) <= PATCH_AREA_LEN):
+        raise ValueError(f"Patch-Slot muss {PATCH_SLOT_LEN}..{PATCH_AREA_LEN} Bytes lang sein")
+    if mode not in ("kanal19", "kompakt", "alle4"):
+        raise ValueError(f"Unbekannter Staging-Modus '{mode}' (erlaubt: kanal19, kompakt, alle4)")
 
     parsed = parse_sw7300_slot(existing_slot)
     has_fp1 = parsed["ok"] and parsed["block1"]["status"] == "ok"
     has_fp2 = (parsed["ok"] and parsed["block2"]["status"] == "ok"
                and any(addr == FACTORY_PATCH_2_HOOK for _, addr, _ in parsed["block2"]["patches"]))
+
+    if mode == "kanal19":
+        t4 = targets if targets is not None else STAGING_A2_TARGETS
+        if has_fp1 and has_fp2:
+            b1_raw = parsed["block1"]["raw"]
+            if len(b1_raw) != 26:
+                raise ValueError(f"Unbekannter Block-1-Werkspatch ({len(b1_raw)} B) - nur 26-B-A2-Werkspatch kombinierbar")
+            b2_ram_code = SW7300_RAM_BASE + len(b1_raw) + 4
+            fp2_entry = b2_ram_code
+            stag_entry = b2_ram_code + len(FACTORY_PATCH_2_CODE)
+            stag_code = _build_kanal19_staging_code(up_ticks=up_ticks, targets=t4, code_ram=stag_entry)
+            code = FACTORY_PATCH_2_CODE + stag_code
+            patches = [
+                (0x00, FACTORY_PATCH_2_HOOK, 0x4C),
+                (0x00, FACTORY_PATCH_2_HOOK + 1, fp2_entry & 0xFF),
+                (0x00, FACTORY_PATCH_2_HOOK + 2, (fp2_entry >> 8) & 0xFF),
+                (0x00, SW7300_STEPPER_HOOK, 0x4C),
+                (0x00, SW7300_STEPPER_HOOK + 1, stag_entry & 0xFF),
+                (0x00, SW7300_STEPPER_HOOK + 2, (stag_entry >> 8) & 0xFF),
+            ]
+            b2_raw = build_sw7300_record(code, patches)
+            combined = b1_raw + b2_raw
+        else:
+            b1_raw = b"\x00\x00\x00\x00"
+            stag_entry = SW7300_RAM_BASE + 8
+            stag_code = _build_kanal19_staging_code(up_ticks=up_ticks, targets=t4, code_ram=stag_entry)
+            patches = [
+                (0x00, SW7300_STEPPER_HOOK, 0x4C),
+                (0x00, SW7300_STEPPER_HOOK + 1, stag_entry & 0xFF),
+                (0x00, SW7300_STEPPER_HOOK + 2, (stag_entry >> 8) & 0xFF),
+            ]
+            b2_raw = build_sw7300_record(stag_code, patches)
+            combined = b1_raw + b2_raw
+        if len(combined) > PATCH_AREA_LEN:
+            raise ValueError(f"Generierter Kanal-19-Patch ({len(combined)} B) ueberschreitet ROM-Limit {PATCH_AREA_LEN} B")
+        tail = existing_slot[len(combined):] if len(existing_slot) >= len(combined) else b""
+        slot = combined + tail
+        if len(slot) < PATCH_AREA_LEN:
+            slot = slot + bytes(PATCH_AREA_LEN - len(slot))
+        sc = verify_staging_65c02(slot)
+        return slot, sc
 
     if mode == "kompakt":
         if target is None:
@@ -688,8 +1274,7 @@ def build_staging_slot(existing_slot: bytes, mode: str = "kompakt", up_ticks: in
         if (has_fp1 or has_fp2) and not overwrite_factory:
             raise ValueError(
                 "Patch-Slot 0x32A-0x38D enthaelt bereits A2-Werks-ROM-Patches (54 B). "
-                "Fuer alle 4 Zeiger reicht der 100-B-Platz nicht gleichzeitig -> entweder Modus 'kompakt' "
-                "(erhaelt BEIDE Werks-Patches!) oder overwrite_factory=True verwenden."
+                "Fuer alle 4 Zeiger mit Werks-Patches bitte Modus 'kanal19' nutzen (oder overwrite_factory=True)."
             )
         if not (0x10 <= up_ticks <= 0x60):
             raise ValueError("up_ticks muss zwischen 0x10 und 0x60 liegen")
@@ -703,7 +1288,7 @@ def build_staging_slot(existing_slot: bytes, mode: str = "kompakt", up_ticks: in
             b2_orig[28] = up_ticks      # Operand von CMP #up_ticks
             if targets is not None:
                 if len(targets) != 4:
-                    raise ValueError("targets braucht exakt 4 Werte: (RPM, Temp, Tank, Tacho)")
+                    raise ValueError("targets braucht exakt 4 Werte: (RPM, Tank, Temp, Tacho)")
                 for v in targets:
                     if not (0 <= int(v) <= 0x1200):
                         raise ValueError(f"Ziel-Schrittwert {v} ausserhalb 0..4608")
@@ -754,12 +1339,15 @@ def _detect_tacho(data: bytes) -> str:
 
 def _detect_patch_slot(data: bytes) -> dict:
     slot = data[PATCH_SLOT_START:PATCH_SLOT_START + PATCH_SLOT_LEN]
+    area = data[PATCH_SLOT_START:PATCH_SLOT_START + PATCH_AREA_LEN]
+    k19 = get_kanal19_mode(data)
     if all(b == 0 for b in slot):
         return {
             "status": "leer",
-            "text": "Patch-Slot 0x32A-0x38D komplett leer (100 Byte frei, z.B. D05 ohne FIS)",
-            "frei_bytes": PATCH_SLOT_LEN,
+            "text": f"Patch-Bereich 0x32A-0x585 leer (604 B frei, z.B. D05 ohne FIS; Kanal 19 = {k19}xxxx)",
+            "frei_bytes": PATCH_AREA_LEN,
             "hat_werks_patch": False,
+            "ist_kanal19": False,
         }
     if slot == STAGING_PATCH_SW7300:
         return {
@@ -767,37 +1355,94 @@ def _detect_patch_slot(data: bytes) -> dict:
             "text": "SW7300 Staging-Patch (alle 4 Zeiger, klassisch) aktiv bei 0x32A",
             "frei_bytes": 0,
             "hat_werks_patch": False,
+            "ist_kanal19": False,
         }
-    if slot.startswith(FACTORY_PATCH_A2) and all(b == 0 for b in slot[len(FACTORY_PATCH_A2):]):
-        rest_frei = PATCH_SLOT_LEN - len(FACTORY_PATCH_A2)
+    if (slot.startswith(FACTORY_PATCH_A2) or slot.startswith(FACTORY_PATCH_1_930N + FACTORY_PATCH_2_A2)) and all(
+        b == 0 for b in slot[len(FACTORY_PATCH_A2):]
+    ):
+        rest_frei = PATCH_AREA_LEN - len(FACTORY_PATCH_A2)
+        var_txt = "930 N D06" if slot.startswith(FACTORY_PATCH_1_930N) else "A2 D04/D06"
         return {
             "status": "werks_patches",
-            "text": f"2 originale A2-Werks-ROM-Patches aktiv (0x32A-0x35F, {len(FACTORY_PATCH_A2)} B; "
-                    f"mit Kompakt-Generator bleiben BEIDE erhalten!)",
+            "text": f"2 originale {var_txt}-Werks-ROM-Patches aktiv (0x32A-0x35F, {len(FACTORY_PATCH_A2)} B; "
+                    f"550 B bis 0x585 frei - Kanal 19 aktuell {k19}xxxx)",
             "frei_bytes": rest_frei,
             "hat_werks_patch": True,
+            "ist_kanal19": False,
         }
-    parsed = parse_sw7300_slot(slot)
+    parsed = parse_sw7300_slot(area)
     if parsed["ok"] and parsed["block2"]["status"] == "ok":
-        addrs = {addr for bank, addr, _ in parsed["block2"]["patches"] if bank == 0}
+        r2 = parsed["block2"]
+        addrs = {addr for bank, addr, _ in r2["patches"] if bank == 0}
         has_stag = (SW7300_STEPPER_HOOK in addrs) or (SW7300_JT_RUN_HOOK in addrs)
+        has_mod_step = 0x7297 in addrs
+        has_mod_disp = 0xA6AF in addrs
+        has_can11 = 0x4004 in addrs
         has_fp1 = parsed["block1"]["status"] == "ok"
+        has_fis_text = has_fp1 and any(b == 2 and a == 0x9056 for b, a, _ in parsed["block1"]["patches"])
         has_fp2 = FACTORY_PATCH_2_HOOK in addrs
+        is_k19 = b"\x62\x08" in r2["code"]
+        is_fis_probe = b"FISP" in r2["code"]
+        used = r2["pos"] + r2["size"]
+        if is_fis_probe and has_mod_disp:
+            wp_txt = "+ BEIDE Werks-Patches" if (has_fp1 and has_fp2) else "(ohne Werks-Patches)"
+            return {
+                "status": "fis_rpc_probe",
+                "text": (f"SW7300 FIS-Coprozessor-RPC-Probe (rein lesend) {wp_txt} aktiv "
+                         f"({used}/{PATCH_AREA_LEN} B, {len(r2['patches'])}/6 ROM-Slots | "
+                         f"RAM $1270-$12B3 via kw1281test DumpMem 0x1270 68)"),
+                "frei_bytes": max(0, PATCH_AREA_LEN - used),
+                "hat_werks_patch": has_fp1 or has_fp2,
+                "ist_kanal19": False,
+            }
+        if has_mod_step or has_mod_disp:
+            wp_txt = "+ BEIDE Werks-Patches" if (has_fp1 and has_fp2) else "(ohne Werks-Patches)"
+            mods = []
+            if has_mod_step:
+                mods.append("Zeiger")
+            if has_fis_text:
+                mods.append("FIS-Text (Block 1 + obj 0x5B)")
+            elif has_mod_disp:
+                mods.append("Display/Licht/GRA")
+            if has_can11:
+                mods.append("CAN-Slot11")
+            k19_txt = f" | Kanal 19 = {KANAL19_MODES[k19]}" if is_k19 else ""
+            return {
+                "status": "staging_baukasten",
+                "text": (f"SW7300 Baukasten-Patch ({', '.join(mods)}) {wp_txt} aktiv "
+                         f"({used}/{PATCH_AREA_LEN} B, {len(r2['patches'])}/6 ROM-Slots{k19_txt})"),
+                "frei_bytes": max(0, PATCH_AREA_LEN - used),
+                "hat_werks_patch": has_fp1 or has_fp2,
+                "ist_kanal19": is_k19,
+                "hat_fis_text": has_fis_text,
+            }
+        if has_stag and is_k19:
+            wp_txt = "+ BEIDE A2-Werks-Patches" if (has_fp1 and has_fp2) else "(ohne Werks-Patches)"
+            return {
+                "status": "staging_kanal19",
+                "text": f"SW7300 Kanal-19-Staging {wp_txt} aktiv ({used}/{PATCH_AREA_LEN} B, "
+                        f"B0=0x{r2['b0']:02X}, {len(r2['patches'])} Slots | Kanal 19 = {KANAL19_MODES[k19]})",
+                "frei_bytes": max(0, PATCH_AREA_LEN - used),
+                "hat_werks_patch": has_fp1 or has_fp2,
+                "ist_kanal19": True,
+            }
         if has_stag and has_fp1 and has_fp2:
             return {
                 "status": "staging_mit_werkspatch",
                 "text": f"SW7300 Staging (Tacho+Drehzahl) + BEIDE originale A2-Werks-Patches aktiv "
-                        f"(B0=0x{parsed['block2']['b0']:02X}, {len(parsed['block2']['patches'])} ROM-Slots, 100/100 B)",
-                "frei_bytes": 0,
+                        f"(B0=0x{r2['b0']:02X}, {len(r2['patches'])} ROM-Slots, {used} B)",
+                "frei_bytes": max(0, PATCH_AREA_LEN - used),
                 "hat_werks_patch": True,
+                "ist_kanal19": False,
             }
         if has_stag:
             return {
                 "status": "staging_sw7300",
-                "text": f"SW7300 Staging-Patch aktiv bei 0x32A (B0=0x{parsed['block2']['b0']:02X}, "
-                        f"{len(parsed['block2']['patches'])} ROM-Slots)",
-                "frei_bytes": max(0, PATCH_SLOT_LEN - (parsed["block2"]["pos"] + parsed["block2"]["size"])),
+                "text": f"SW7300 Staging-Patch aktiv bei 0x32A (B0=0x{r2['b0']:02X}, "
+                        f"{len(r2['patches'])} ROM-Slots, {used} B)",
+                "frei_bytes": max(0, PATCH_AREA_LEN - used),
                 "hat_werks_patch": has_fp1 or has_fp2,
+                "ist_kanal19": False,
             }
     nz = sum(1 for b in slot if b != 0)
     return {
@@ -805,6 +1450,7 @@ def _detect_patch_slot(data: bytes) -> dict:
         "text": f"Patch-Slot 0x32A-0x38D enthaelt unbekannte Daten ({nz} Bytes != 0x00)",
         "frei_bytes": 0,
         "hat_werks_patch": True,
+        "ist_kanal19": False,
     }
 
 
@@ -875,18 +1521,44 @@ def gauge_steps_for_values(data: bytes, rpm: float = 0.0, temp_c: float = 60.0,
     }
 
 
-def simulate_staging_frames(data: bytes, ticks: int = 260) -> list:
-    """Simuliert den realen 65C02-Staging-Code im Patch-Slot 0x32A-0x38D Tick fuer Tick.
+def simulate_staging_frames(data: bytes, ticks: int = 260, kanal19_mode: int = None,
+                            with_light: bool = False) -> list:
+    """Simuliert den realen 65C02-Staging-Code im Patch-Bereich 0x32A-0x585 Tick fuer Tick.
 
-    Gibt eine Liste von (rpm, tank, temp, tacho)-Tupeln in der echten VDO-RAM-Reihenfolge ($12D6..$12DD) zurueck.
+    Gibt eine Liste von (rpm, tank, temp, tacho)-Tupeln (oder bei with_light=True:
+    (rpm, tank, temp, tacho, ptr_pwm, scale_pwm)) in der echten VDO-RAM-Reihenfolge ($12D6..$12DD) zurueck.
     """
     _check_len(data)
-    slot = data[PATCH_SLOT_START:PATCH_SLOT_START + PATCH_SLOT_LEN]
-    parsed = parse_sw7300_slot(slot)
+    area = data[PATCH_SLOT_START:PATCH_SLOT_START + PATCH_AREA_LEN]
+    parsed = parse_sw7300_slot(area)
     if not parsed["ok"] or not parsed["block2"] or parsed["block2"]["status"] != "ok":
         return []
     r2 = parsed["block2"]
     r2_addrs = {a for b, a, _ in r2["patches"] if b == 0}
+    if 0x7297 in r2_addrs or 0xA6AF in r2_addrs:
+        from a2ecu.cluster import vdo_a2_patcher
+        sim = vdo_a2_patcher.A2ClusterSim(data)
+        sim.set_ignition(True)
+        frames = []
+        has_moved = False
+        settle = 0
+        for tick_i in range(ticks):
+            r = sim.step(rpm=0.0, coolant_c=30.0, fuel_l=0.0, kmh=0.0, oil_c=90.0,
+                         kanal19_override=kanal19_mode, smooth_needles=True)
+            cur = r["steps"]
+            if any(c > 100.0 for c in cur):
+                has_moved = True
+            if with_light:
+                frames.append((cur[0], cur[1], cur[2], cur[3], r["ptr_pwm"], r["scale_pwm"]))
+            else:
+                frames.append(tuple(cur))
+            if has_moved and all(c <= 0.5 for c in cur) and all(v == 0 for v in r["targets"]):
+                settle += 1
+                if settle >= 5:
+                    break
+            elif not has_moved and tick_i >= 45 and r["timer_12e1"] < 20:
+                break
+        return frames
     if SW7300_STEPPER_HOOK not in r2_addrs and SW7300_JT_RUN_HOOK not in r2_addrs:
         return []
 
@@ -901,23 +1573,38 @@ def simulate_staging_frames(data: bytes, ticks: int = 260) -> list:
         if bank == 0:
             mem[addr] = val
 
+    # Kanal 19 (EEPROM 0x01DE -> RAM $0862) laden (optional per Parameter ueberschreibbar fuer Live-Vorschau)
+    k19_byte = data[KANAL19_EEPROM_OFF]
+    if kanal19_mode is not None:
+        k19_byte = (k19_byte & ~0x48) | (0x40 if (int(kanal19_mode) & 1) else 0) | (0x08 if (int(kanal19_mode) & 2) else 0)
+    mem[KANAL19_RAM_ADDR] = k19_byte
+
     def _step_tick():
         pc, a, x, y = SW7300_STEPPER_HOOK, 0, 8, 0
+        sp = []
         fl = {"C": 0, "Z": 0, "V": 0, "N": 0}
         def _nz(v):
             v &= 0xFF; fl["Z"] = int(v == 0); fl["N"] = int((v & 0x80) != 0); return v
         def _rel(o):
             return o - 256 if o >= 128 else o
-        for _ in range(200):
+        for _ in range(240):
             if pc in (0x7099, 0x7086, 0x7184):
                 return
             op = mem[pc]; pc = (pc + 1) & 0xFFFF
-            if op == 0x4C: pc = mem[pc] | (mem[pc + 1] << 8)
+            if op == 0x08: sp.append(fl.copy())
+            elif op == 0x28:
+                if sp: fl.update(sp.pop())
+            elif op == 0x0A:
+                fl["C"] = int((a & 0x80) != 0); a = _nz(a << 1)
+            elif op == 0x4C: pc = mem[pc] | (mem[pc + 1] << 8)
             elif op == 0x7C:
                 ea = ((mem[pc] | (mem[pc + 1] << 8)) + x) & 0xFFFF
                 pc = mem[ea] | (mem[ea + 1] << 8)
             elif op == 0x24:
                 v = mem[mem[pc]]; pc += 1
+                fl["Z"] = int((a & v) == 0); fl["V"] = int((v & 0x40) != 0); fl["N"] = int((v & 0x80) != 0)
+            elif op == 0x2C:
+                ea = mem[pc] | (mem[pc + 1] << 8); pc += 2; v = mem[ea]
                 fl["Z"] = int((a & v) == 0); fl["V"] = int((v & 0x40) != 0); fl["N"] = int((v & 0x80) != 0)
             elif op == 0xA5: a = _nz(mem[mem[pc]]); pc += 1
             elif op == 0xAD: ea = mem[pc] | (mem[pc + 1] << 8); pc += 2; a = _nz(mem[ea])
@@ -931,6 +1618,8 @@ def simulate_staging_frames(data: bytes, ticks: int = 260) -> list:
             elif op == 0x38: fl["C"] = 1
             elif op == 0xE9:
                 imm = mem[pc]; pc += 1; res = a - imm - (1 - fl["C"]); fl["C"] = int(res >= 0); a = _nz(res)
+            elif op == 0xED:
+                ea = mem[pc] | (mem[pc + 1] << 8); pc += 2; res = a - mem[ea] - (1 - fl["C"]); fl["C"] = int(res >= 0); a = _nz(res)
             elif op == 0xC9: imm = mem[pc]; pc += 1; fl["C"] = int(a >= imm); _nz(a - imm)
             elif op == 0xE0: imm = mem[pc]; pc += 1; fl["C"] = int(x >= imm); _nz(x - imm)
             elif op == 0x64: mem[mem[pc]] = 0; pc += 1
@@ -964,7 +1653,7 @@ def simulate_staging_frames(data: bytes, ticks: int = 260) -> list:
     frames = []
     has_moved = False
     settle = 0
-    for _ in range(ticks):
+    for tick_i in range(ticks):
         if mem[0x12DE] == 0:
             mem[0x12DE] = 3
             if mem[0x12E1] > 0:
@@ -973,7 +1662,6 @@ def simulate_staging_frames(data: bytes, ticks: int = 260) -> list:
             mem[0x12DE] -= 1
         _step_tick()
         raw_t = struct.unpack_from("<4H", mem, 0x12D6)
-        # $12D6..$12DD liegen 1:1 im Schritt-Koordinatensystem der EEPROM-Tabellen (0x7743 addiert +21 fuer alle gleich)
         eff_t = [float(v) for v in raw_t]
         for idx in range(4):
             diff = eff_t[idx] - cur[idx]
@@ -981,18 +1669,26 @@ def simulate_staging_frames(data: bytes, ticks: int = 260) -> list:
             cur[idx] += step
         if any(c > 100.0 for c in cur):
             has_moved = True
-        frames.append(tuple(cur))
+        if with_light:
+            frames.append((cur[0], cur[1], cur[2], cur[3], mem[0x1F50], mem[0x1F51]))
+        else:
+            frames.append(tuple(cur))
         if has_moved and all(c <= 0.5 for c in cur) and all(v == 0 for v in raw_t):
             settle += 1
             if settle >= 5:
                 break
+        elif not has_moved and tick_i >= 45 and mem[0x12E1] < 20:
+            break
     # Auslauf auf 0 sicherstellen
     for _ in range(35):
         if all(c <= 0.5 for c in cur):
             break
         for idx in range(4):
             cur[idx] = max(0.0, cur[idx] - vel_max[idx])
-        frames.append(tuple(cur))
+        if with_light:
+            frames.append((cur[0], cur[1], cur[2], cur[3], mem[0x1F50], mem[0x1F51]))
+        else:
+            frames.append(tuple(cur))
     return frames
 
 
@@ -1100,6 +1796,13 @@ def analyze(data: bytes) -> dict:
             "anzeige_180": struct.unpack_from("<8H", data, 0x180),
             "steps_190": struct.unpack_from("<8H", data, 0x190),
         },
+        "kanal19_mode": get_kanal19_mode(data),
+        "kanal19_text": KANAL19_MODES[get_kanal19_mode(data)],
+        "coding": get_coding(data),
+        "w_wert": get_w_wert(data),
+        "funkuhr": get_funkuhr(data),
+        "kleines_fis_verbrauch": get_kleines_fis_verbrauch(data),
+        "fis_variant": detect_fis_variant(data),
         "patch_slot": _detect_patch_slot(data),
     }
 
@@ -1208,6 +1911,7 @@ def apply_tacho_preset(data: bytes, preset_key: str) -> bytes:
     out = bytearray(data)
     struct.pack_into("<7H", out, 0x0C6, *p["kmh_x16"])
     struct.pack_into("<7H", out, 0x0D6, *p["steps"])
+    out[CALIB_CS_OFF] = calc_calib_checksum_0b0(bytes(out))
     return bytes(out)
 
 
@@ -1222,6 +1926,7 @@ def set_tacho_scale(data: bytes, kmh_x16: tuple, steps: tuple) -> bytes:
     out = bytearray(data)
     struct.pack_into("<7H", out, 0x0C6, *(int(v) for v in kmh_x16))
     struct.pack_into("<7H", out, 0x0D6, *(int(v) for v in steps))
+    out[CALIB_CS_OFF] = calc_calib_checksum_0b0(bytes(out))
     return bytes(out)
 
 
@@ -1265,22 +1970,27 @@ def set_tank_scale(data: bytes, adc_pts: tuple, inhalt_pts: tuple, anzeige_pts: 
 
 def apply_staging_patch(data: bytes, overwrite_factory: bool = False, mode: str = "alle4",
                         up_ticks: int = 0x28, max_hi: int = None, targets: tuple = None,
-                        target: int = None) -> bytes:
-    """Baut einen 65C02-selbstgeprueften SW7300-Zeigerwischen-Patch (Staging) in 0x32A-0x38D ein.
+                        target: int = None, kanal19_mode: int = None) -> bytes:
+    """Baut einen 65C02-selbstgeprueften SW7300-Zeigerwischen-Patch (Staging) in 0x32A-0x585 ein.
 
-    mode='kompakt': Drehzahl + Tacho mit frei waehlbarem 16-Bit-Endpunkt `target` (Standard: 3988);
-                    behaelt auf A2 D04/D06 BEIDE originalen Werks-Patches (Block 1 + Block 2)!
-    mode='alle4'  : SW7300-Patch fuer alle 4 Zeiger mit targets=(rpm,tank,temp,tacho).
+    mode='kanal19': VCDS-Anpassungskanal-19-Staging (0xxxx Aus / 1xxxx 2Z / 2xxxx 4Z / 3xxxx 4Z+Licht)
+                    mit Erhalt BEIDER A2-Werks-Patches und 4 individuellen 16-Bit-Endpunkten!
+    mode='kompakt': Drehzahl + Tacho mit frei waehlbarem 16-Bit-Endpunkt `target` (100/100 B, beide Werks-Patches).
+    mode='alle4'  : Klassischer 100-B-SW7300-Patch fuer alle 4 Zeiger mit targets=(rpm,tank,temp,tacho).
     """
     _check_len(data)
-    cur_slot = data[PATCH_SLOT_START:PATCH_SLOT_START + PATCH_SLOT_LEN]
+    span = PATCH_AREA_LEN if mode == "kanal19" else PATCH_SLOT_LEN
+    cur_slot = data[PATCH_SLOT_START:PATCH_SLOT_START + span]
     new_slot, _ = build_staging_slot(
         cur_slot, mode=mode, up_ticks=up_ticks, max_hi=max_hi,
         overwrite_factory=overwrite_factory, targets=targets, target=target,
     )
     out = bytearray(data)
-    out[PATCH_SLOT_START:PATCH_SLOT_START + PATCH_SLOT_LEN] = new_slot
-    return bytes(out)
+    out[PATCH_SLOT_START:PATCH_SLOT_START + len(new_slot)] = new_slot
+    res = bytes(out)
+    if kanal19_mode is not None:
+        res = set_kanal19_mode(res, kanal19_mode)
+    return res
 
 
 def restore_factory_patches(data: bytes) -> bytes:

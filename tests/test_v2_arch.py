@@ -301,7 +301,7 @@ class TestVdoA2Cluster(unittest.TestCase):
         self.assertEqual(info["tank_preset"], "42l_neu_inv")
         self.assertEqual(info["tacho_preset"], "eu_240")
         self.assertEqual(info["patch_slot"]["status"], "werks_patches")
-        self.assertEqual(info["patch_slot"]["frei_bytes"], 46)
+        self.assertEqual(info["patch_slot"]["frei_bytes"], vdo_a2.PATCH_AREA_LEN - len(vdo_a2.FACTORY_PATCH_A2))
 
         # Umbau: FSI -> TDI + 42 L -> 34 L alt + 240 -> 200 km/h
         mod = vdo_a2.apply_drehzahl_preset(raw, "tdi_5000")
@@ -658,6 +658,485 @@ class TestKwp1281Session(unittest.TestCase):
                 self.assertEqual(s.kwp.read_adaptation(1), 123)
                 self.assertTrue(s.kwp.login(11463))
         self.assertTrue(fake.closed)
+
+    def test_vdo_a2_kanal19_staging_and_illumination(self):
+        import struct
+        from a2ecu.cluster import vdo_a2
+        # Synthetisches 2048-Byte Audi A2 D04/D06 FIS-EEPROM mit Werks-Patches + Kanal 19 (0x1DE = 0xF5 = 1xxxx)
+        buf = bytearray(vdo_a2.VDO_SIZE)
+        buf[0x718:0x725] = b"8Z0931G W1D04"
+        buf[0x1DE] = 0xF5  # Bit 5 (FIS) = 1, Bit 6 = 1, Bit 3 = 0 -> Kanal 19 = 1xxxx
+        buf[0x32A:0x32A + len(vdo_a2.FACTORY_PATCH_A2)] = vdo_a2.FACTORY_PATCH_A2
+        struct.pack_into("<H", buf, 0x118, 4000)
+        struct.pack_into("<H", buf, 0x19C, 1479)
+        struct.pack_into("<H", buf, 0x155, 1460)
+        struct.pack_into("<H", buf, 0x0E0, 4012)
+        raw = bytes(buf)
+
+        self.assertEqual(vdo_a2.get_kanal19_mode(raw), 1)
+        t4 = vdo_a2.calc_a2_staging_targets(raw, pct=100)
+        self.assertEqual(t4, (4000, 1479, 1460, 4012))
+
+        mod = vdo_a2.apply_staging_patch(raw, mode="kanal19", up_ticks=0x28, targets=t4, kanal19_mode=3)
+        # Beide A2-Werks-Patches erhalten & FIS-Bit 5 in 0x1DE unveraendert
+        self.assertEqual(mod[0x32A:0x344], vdo_a2.FACTORY_PATCH_1_A2)
+        self.assertEqual(mod[0x1DE], 0xFD)
+        self.assertEqual(vdo_a2.get_kanal19_mode(mod), 3)
+        info = vdo_a2.analyze(mod)
+        self.assertEqual(info["patch_slot"]["status"], "staging_kanal19")
+        self.assertTrue(info["patch_slot"]["ist_kanal19"])
+        self.assertTrue(info["patch_slot"]["hat_werks_patch"])
+
+        # Alle 4 VCDS-Kanal-19-Modi live im 65C02-Simulator pruefen
+        fr0 = vdo_a2.simulate_staging_frames(mod, kanal19_mode=0, with_light=True)
+        self.assertEqual(tuple(int(max(f[i] for f in fr0)) for i in range(4)), (0, 0, 0, 0))
+        self.assertEqual((fr0[-1][4], fr0[-1][5]), (0, 0))
+
+        fr1 = vdo_a2.simulate_staging_frames(mod, kanal19_mode=1, with_light=True)
+        self.assertEqual(tuple(int(max(f[i] for f in fr1)) for i in range(4)), (4000, 0, 0, 4012))
+        self.assertEqual((fr1[-1][4], fr1[-1][5]), (0, 0))
+
+        fr2 = vdo_a2.simulate_staging_frames(mod, kanal19_mode=2, with_light=True)
+        self.assertEqual(tuple(int(max(f[i] for f in fr2)) for i in range(4)), t4)
+        self.assertEqual((fr2[-1][4], fr2[-1][5]), (0, 0))
+
+        fr3 = vdo_a2.simulate_staging_frames(mod, kanal19_mode=3, with_light=True)
+        self.assertEqual(tuple(int(max(f[i] for f in fr3)) for i in range(4)), t4)
+        self.assertEqual((fr3[0][4], fr3[0][5]), (0x20, 0x20))
+        self.assertEqual((fr3[-1][4], fr3[-1][5]), (0xFE, 0xFE))
+
+
+class TestVdoA2PatchConfigurator(unittest.TestCase):
+    """Tests fuer den modularen 65C02-Patch-Konfigurator (Baukasten) & Live-Cluster-Emulator."""
+
+    def _make_dump(self, with_factory_patch: bool = True, allrad: bool = False) -> bytes:
+        import struct
+        from a2ecu.cluster import vdo_a2
+        buf = bytearray(vdo_a2.VDO_SIZE)
+        buf[0x718:0x725] = b"8Z0931G W1D04" if with_factory_patch else b"8Z0900N W1D05"
+        buf[0x1DE] = 0xF5 if with_factory_patch else 0xD5
+        buf[0x029] = 0x80 if allrad else 0x00
+        if with_factory_patch:
+            buf[0x32A:0x32A + len(vdo_a2.FACTORY_PATCH_A2)] = vdo_a2.FACTORY_PATCH_A2
+        # Realistische A2-Kennlinien fuer Temp/Tank/RPM/Tacho
+        struct.pack_into("<6H", buf, 0x13F, 240, 480, 640, 800, 976, 1040)
+        struct.pack_into("<6H", buf, 0x14B, 83, 180, 770, 770, 1280, 1460)
+        struct.pack_into("<8H", buf, 0x180, 0, 40, 80, 120, 160, 220, 280, 336)
+        struct.pack_into("<8H", buf, 0x190, 80, 250, 480, 720, 960, 1180, 1340, 1478)
+        struct.pack_into("<2H", buf, 0x10E, 3966, 7925)
+        struct.pack_into("<4H", buf, 0x112, 0, 500, 2000, 3988)
+        struct.pack_into("<8H", buf, 0x0C4, 0, 160, 640, 1280, 1920, 2880, 3840, 4160)
+        struct.pack_into("<8H", buf, 0x0D4, 0, 220, 1020, 1980, 2680, 3380, 3988, 4120)
+        return bytes(buf)
+
+    def test_alltag_full_features_and_detection(self):
+        from a2ecu.cluster import vdo_a2, vdo_a2_patcher as vp
+        raw = self._make_dump(with_factory_patch=True)
+        cfg = vp.PatchConfig(
+            staging_mode="kanal19", kanal19_start=3, light_mode="kanal19",
+            goodbye_fade=True, warmup_dim=True, warmup_temp_c=75,
+            shift_light=True, shift_rpm=6000,
+            oil_on_temp_needle=True, oil_needle_min_c=70,
+            gra_display="outside_div10",
+        )
+        bud = vp.estimate_budget(raw, cfg)
+        self.assertTrue(bud["ok"])
+        self.assertTrue(bud["hat_werkspatch"])
+        self.assertLessEqual(bud["slots"], 6)
+
+        res = vp.build_custom_patch(raw, cfg, verify=True)
+        self.assertTrue(res["selfcheck"]["ok"])
+        mod = res["eeprom"]
+        self.assertEqual(mod[0x32A:0x344], vdo_a2.FACTORY_PATCH_1_A2)
+
+        info = vdo_a2.analyze(mod)
+        self.assertEqual(info["patch_slot"]["status"], "staging_baukasten")
+        self.assertTrue(info["patch_slot"]["ist_kanal19"])
+        self.assertTrue(info["patch_slot"]["hat_werks_patch"])
+
+        # Rueckwaertskompatible simulate_staging_frames() funktioniert auch fuer Baukasten-Patches
+        frames = vdo_a2.simulate_staging_frames(mod, kanal19_mode=3, with_light=True)
+        self.assertGreater(len(frames), 30)
+        self.assertGreater(max(f[0] for f in frames), 3500)
+
+        # Schaltblitz & Goodbye-Fade-Out explizit im Live-65C02-Emulator pruefen
+        sim = vp.A2ClusterSim(mod)
+        sim.set_ignition(True)
+        for _ in range(130):
+            st_cold = sim.step(oil_c=55.0, rpm=2000, smooth_needles=False)
+        st_warm = sim.step(oil_c=95.0, rpm=2000, smooth_needles=False)
+        self.assertLess(st_cold["ptr_pwm"], st_warm["ptr_pwm"])
+        shift_pwms = {sim.step(oil_c=95.0, rpm=6500, smooth_needles=False)["ptr_pwm"] for _ in range(20)}
+        self.assertIn(0, shift_pwms)
+        self.assertIn(0xFE, shift_pwms)
+        sim.set_ignition(False)
+        fade = [sim.step(oil_c=95.0, rpm=0, smooth_needles=False)["ptr_pwm"] for _ in range(40)]
+        self.assertGreater(fade[0], 0)
+        self.assertEqual(fade[-1], 0)
+
+    def test_trip_lcd_pages_peak_warn_boost_and_guards(self):
+        from a2ecu.cluster import vdo_a2_patcher as vp
+        raw = self._make_dump(with_factory_patch=True)
+
+        # 1) Tages-km-LCD mit Oel, Wasser, Tempo + Peak-Hold + Oeltemp-Warnung
+        cfg = vp.PatchConfig(
+            staging_mode="kanal19", kanal19_start=3, light_mode="kanal19",
+            goodbye_fade=True, pages=["oil", "coolant", "speed"],
+            peak_hold=True, oil_warn=True, oil_warn_c=130,
+        )
+        res = vp.build_custom_patch(raw, cfg, verify=True)
+        self.assertEqual(res["selfcheck"]["lcd_samples"], ["0 94", "F 88", " 105"])
+        sim = vp.A2ClusterSim(res["eeprom"])
+        sim.set_ignition(True)
+        for _ in range(130):
+            sim.step(oil_c=112.0, smooth_needles=False)
+        sim.step(oil_c=112.0, button_pressed=True, smooth_needles=False)
+        self.assertEqual(sim.step(oil_c=85.0, button_pressed=False, smooth_needles=False)["trip_lcd"], "0 85")
+        for _ in range(66):
+            st_pk = sim.step(oil_c=85.0, button_pressed=True, smooth_needles=False)
+        self.assertEqual(st_pk["trip_lcd"], "0112")
+        blinks = {sim.step(oil_c=135.0, button_pressed=False, smooth_needles=False)["trip_lcd"] for _ in range(30)}
+        self.assertEqual(blinks, {"0   ", "0135"})
+
+        # 2) TDI Boost + GRA Auto-Popup (6/6 ROM-Slots inkl. CAN-Slot 11)
+        cfg_tdi = vp.PatchConfig(
+            staging_mode="kanal19", kanal19_start=3, light_mode="kanal19",
+            goodbye_fade=True, gra_display="trip_auto", pages=["oil", "gra", "boost"],
+        )
+        r_tdi = vp.build_custom_patch(raw, cfg_tdi, verify=True)
+        self.assertEqual(r_tdi["slots"], 6)
+        self.assertIn("P 0.6", r_tdi["selfcheck"]["lcd_samples"])
+
+        # 3) Schutzpruefungen: IAT + Boost zusammen unzulaessig; Allrad 0x29.7 blockiert CAN-Slot 11
+        with self.assertRaises(ValueError):
+            vp.build_custom_patch(raw, vp.PatchConfig(pages=["iat", "boost"]))
+        raw_awd = self._make_dump(with_factory_patch=True, allrad=True)
+        with self.assertRaises(ValueError):
+            vp.build_custom_patch(raw_awd, vp.PatchConfig(pages=["boost"]))
+
+        # 4) D05 ohne Werks-Patch nutzt das volle 600-B-RAM-Fenster
+        raw_d05 = self._make_dump(with_factory_patch=False)
+        r_d05 = vp.build_custom_patch(raw_d05, vp.PatchConfig(
+            staging_mode="kanal19", light_mode="kanal19", goodbye_fade=True,
+            gra_display="trip_auto", pages=["oil", "coolant", "gra", "speed", "pedal"], peak_hold=True,
+        ), verify=True)
+        self.assertFalse(r_d05["hat_werkspatch"])
+        self.assertEqual(r_d05["gesamt"], 600)
+        self.assertTrue(r_d05["selfcheck"]["ok"])
+
+    def test_tacho_3d_profile_payload_and_assets(self):
+        import os
+        from a2ecu.cluster import vdo_a2
+        from a2ecu.gui import tacho_3d
+
+        # Alle 4 Web-Assets (ohne 75-MB-GLB-Exporte) muessen vorhanden & komplett sein
+        for fname in ("index.html", "a2cluster.js", "font.js", "three.min.js"):
+            self.assertTrue(os.path.isfile(os.path.join(tacho_3d.WEB_ROOT, fname)), fname)
+
+        raw = self._make_dump(with_factory_patch=True)
+        info = vdo_a2.analyze(raw)
+        prof = tacho_3d.eeprom_to_3d_profile(info, look="sline")
+        self.assertEqual(prof["variant"], "benzin")
+        self.assertEqual(prof["dial"], "kmh240")
+        self.assertEqual(prof["look"], "sline")
+
+        # 1.2 TDI 3L (200 km/h) -> tdi3l + kmh200 + SRNE-Ganganzeige
+        tdi3l = vdo_a2.apply_tacho_preset(vdo_a2.apply_drehzahl_preset(raw, "tdi_5000"), "tdi12_200")
+        prof3l = tacho_3d.eeprom_to_3d_profile(vdo_a2.analyze(tdi3l))
+        self.assertEqual(prof3l["variant"], "tdi3l")
+        self.assertEqual(prof3l["dial"], "kmh200")
+        self.assertEqual(prof3l["fis"]["gear"]["list"], "SRNE")
+
+        # Live-65C02-Payload (inkl. 7-Segment tripText, ratios, rawLight & GRA-FIS-Overlay)
+        pay = tacho_3d.build_live_3d_payload(
+            info=info, steps=[2000.0, 740.0, 770.0, 1994.0],
+            dial_max=(3988.0, 1478.0, 1460.0, 3988.0),
+            ptr_pwm=127, scale_pwm=254,
+            trip_lcd="P 0.6", outside_lcd="+12.0 degC",
+            ignition_on=True, headlights_on=True,
+            gra_active=True, gra_kmh=120, kmh=120.0, look="sline",
+        )
+        self.assertTrue(pay["rawLight"])
+        self.assertEqual(pay["tripText"], "P 0.6")
+        self.assertEqual(pay["fis"]["topColor"], "gelb")
+        self.assertAlmostEqual(pay["fis"]["mid"]["temp"], 12.0)
+        self.assertAlmostEqual(pay["ratios"]["speed"], 0.5, places=2)
+        self.assertTrue(pay["lamps"]["sidelight"])
+
+    def test_modern_theme_and_lucide_icons(self):
+        from a2ecu.gui import icons, theme
+        # Alle definierten Lucide-Icons rendern fehlerfrei als PNG-Bytes (Pillow)
+        self.assertGreaterEqual(len(icons.LUCIDE_ICONS), 20)
+        for name in ("activity", "download", "zap", "wrench", "key-round", "gauge",
+                     "sun", "moon", "box", "sparkles", "terminal", "shield-check"):
+            self.assertIn(name, icons.LUCIDE_ICONS)
+            if icons._HAS_PIL:
+                png = icons._render_pil_png(name, 20, "#e63946")
+                self.assertTrue(png.startswith(b"\x89PNG\r\n\x1a\n"))
+        # Dark- & Light-Paletten sind vollstaendig & konsistent
+        self.assertEqual(set(theme.PALETTES["dark"].keys()), set(theme.PALETTES["light"].keys()))
+        self.assertIn(100, theme.ZOOM_LEVELS)
+
+    def test_fis_rpc_probe_patch_and_decoder(self):
+        from a2ecu.cluster import vdo_a2, vdo_a2_patcher as vp
+
+        # Verifizierte UART0-FIS-Objektkarte (u.a. 0x4F Aussentemp & 0x51/0x52 FIS-Patch-Loader)
+        for obj_id in (0x20, 0x31, 0x32, 0x33, 0x4C, 0x4F, 0x51, 0x52):
+            self.assertIn(obj_id, vp.FIS_UART0_OBJECTS)
+
+        for with_fp in (True, False):
+            raw = self._make_dump(with_factory_patch=with_fp)
+            res = vp.build_fis_rpc_probe_patch(raw, keep_factory=True, verify=True)
+            self.assertTrue(res["selfcheck"]["ok"])
+            self.assertEqual(res["hat_werkspatch"], with_fp)
+            self.assertLess(res["code_end_ram"], 0x1250)
+            self.assertEqual(res["slots"], 4 if with_fp else 1)
+            info = vdo_a2.analyze(res["eeprom"])
+            self.assertEqual(info["patch_slot"]["status"], "fis_rpc_probe")
+
+        # Decoder fuer Hex-Text UND Roh-Bytes (inkl. eingebettetem Offset) testen
+        buf = bytearray(vp.FIS_RPC_PROBE_RAM_LEN)
+        buf[0:4] = b"FIS\x04"
+        buf[4:4 + 10] = bytes([0x04, 0x00, 0x06, 0x20]) + b"A2FIS1"
+        buf[20:24] = bytes([0x05, 0x22, 0x00, 0x24])
+        buf[36:40] = bytes([0x05, 0x11, 0x00, 0x24])
+        buf[52:56] = bytes([0xFF, 0x02, 0x00, 0x28])
+        dec_bin = vp.decode_fis_rpc_probe_ram(bytes(buf))
+        self.assertTrue(dec_bin["magic_ok"])
+        self.assertEqual(dec_bin["completed"], 4)
+        self.assertEqual(dec_bin["probes"][0]["ascii"], "A2FIS1")
+        self.assertEqual(dec_bin["probes"][1]["err"], 0x22)
+        self.assertEqual(dec_bin["probes"][3]["state"], 0xFF)
+        hex_str = " ".join(f"{b:02X}" for b in buf)
+        dec_hex = vp.decode_fis_rpc_probe_ram(hex_str)
+        self.assertEqual(dec_hex["probes"][0]["payload"], b"A2FIS1")
+        self.assertIn("Ident", dec_hex["fazit"])
+
+    def test_w_wert_0b0_checksum_and_funkuhr(self):
+        import struct
+        from a2ecu.cluster import vdo_a2
+        raw = bytearray(self._make_dump(with_factory_patch=True))
+        struct.pack_into("<H", raw, 0x020, 8084)  # 08084 -> Paar #2 (0x0B9/0x0BB)
+        raw = bytearray(vdo_a2.set_w_wert(bytes(raw), w_wert=None, zeiger_wert=None))
+        info = vdo_a2.analyze(bytes(raw))
+        ww = info["w_wert"]
+        self.assertEqual(ww["coding"], 8084)
+        self.assertEqual(ww["pair_index"], 1)
+        self.assertEqual((ww["w"], ww["zeiger"]), (3729, 3674))
+        self.assertTrue(ww["ist_werk"])
+        self.assertTrue(ww["cs_0b0_ok"])
+
+        # Custom W-Wert + Zeiger-K setzen -> CS 0x0B0 bleibt gueltig
+        mod = vdo_a2.set_w_wert(bytes(raw), w_wert=3800, zeiger_wert=3740)
+        ww2 = vdo_a2.get_w_wert(mod)
+        self.assertEqual((ww2["w"], ww2["zeiger"]), (3800, 3740))
+        self.assertFalse(ww2["ist_werk"])
+        self.assertTrue(ww2["cs_0b0_ok"])
+
+        # Tacho-Preset haelt 0x0B0 ebenfalls konsistent
+        mod_200 = vdo_a2.apply_tacho_preset(mod, "tdi12_200")
+        self.assertTrue(vdo_a2.get_w_wert(mod_200)["cs_0b0_ok"])
+
+        # Schutzpruefungen fuer W-Wert & +/-5 %-Zeigerabweichung
+        with self.assertRaises(ValueError):
+            vdo_a2.set_w_wert(bytes(raw), w_wert=1500)
+        with self.assertRaises(ValueError):
+            vdo_a2.set_w_wert(bytes(raw), w_wert=3800, zeiger_wert=3200)
+
+        # Funkuhr-Softwarebit (0x01D4 Bit 5 = 0x20)
+        self.assertFalse(vdo_a2.get_funkuhr(bytes(raw)))
+        fk_on = vdo_a2.set_funkuhr(bytes(raw), True)
+        self.assertTrue(vdo_a2.get_funkuhr(fk_on))
+        self.assertEqual(fk_on[0x01D4] & 0x20, 0x20)
+        fk_off = vdo_a2.set_funkuhr(fk_on, False)
+        self.assertFalse(vdo_a2.get_funkuhr(fk_off))
+
+    def test_dual_65c02_fis_text_gra_standby_and_consumption(self):
+        from a2ecu.cluster import vdo_a2, vdo_a2_patcher as vp
+        from a2ecu.gui import tacho_3d
+        raw = self._make_dump(with_factory_patch=True)
+
+        # 1) FIS unten (Ganganzeige) mit Oel, Kuehlwasser, GRA Auto+Standby (SET/ON @ $1BCA x 1,28)
+        cfg_u = vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_unten", gra_display="trip_auto", gra_show_standby=True,
+            pages=["oil", "coolant", "gra"],
+        )
+        res_u = vp.build_custom_patch(raw, cfg_u, verify=True)
+        self.assertTrue(res_u["selfcheck"]["ok"])
+        self.assertEqual(res_u["fis_target"], "fis_unten")
+        self.assertIn("ÖL  94°C", res_u["selfcheck"]["fis_samples"])
+        self.assertIn("KW  88°C", res_u["selfcheck"]["fis_samples"])
+        info_u = vdo_a2.analyze(res_u["eeprom"])
+        self.assertTrue(info_u["patch_slot"]["hat_fis_text"])
+        self.assertEqual(info_u["patch_slot"]["status"], "staging_baukasten")
+
+        # Live Dual-65C02: SET 120 -> ON  120 -> AUS (zurueck auf Normalzustand)
+        sim = vp.A2ClusterSim(res_u["eeprom"])
+        sim.set_ignition(True)
+        for _ in range(10):
+            st_set = sim.step(gra_active=True, gra_set_kmh=120, smooth_needles=False)
+        self.assertTrue(st_set["fis_active"])
+        self.assertEqual(st_set["fis_zone"], "fis_unten")
+        self.assertEqual(st_set["fis_text"].strip(), "SET 120")
+        for _ in range(10):
+            st_on = sim.step(gra_active=False, gra_standby=True, gra_set_kmh=120, smooth_needles=False)
+        self.assertEqual(st_on["fis_text"].strip(), "ON  120")
+        for _ in range(10):
+            st_off = sim.step(gra_active=False, gra_standby=False, gra_set_kmh=0, smooth_needles=False)
+        self.assertFalse(st_off["fis_active"])
+
+        # 2) FIS oben (Radiofeld) mit Oel + GRA
+        res_o = vp.build_custom_patch(raw, vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_oben", gra_display="trip_auto", gra_show_standby=True,
+            pages=["oil", "gra"],
+        ), verify=True)
+        self.assertTrue(res_o["selfcheck"]["ok"])
+        self.assertIn("ÖL  94°C", res_o["selfcheck"]["fis_samples"])
+
+        # 3) Kleines FIS (900 M D06 Temperaturfenster) mit Oel + Verbrauch l/h ($4D/$4E -> exakt 1.2 L/H!)
+        res_k = vp.build_custom_patch(raw, vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_klein", pages=["oil", "consumption"],
+        ), verify=True)
+        self.assertTrue(res_k["selfcheck"]["ok"])
+        self.assertIn("ÖL  94°C", res_k["selfcheck"]["fis_samples"])
+        self.assertIn(" 1.2 L/H", res_k["selfcheck"]["fis_samples"])
+
+        # 4) Verbrauch l/h im kleinen Tages-km-Display rechts (exakt E 1.2!)
+        res_lh = vp.build_custom_patch(raw, vp.PatchConfig(
+            staging_mode="kanal19", light_mode="kanal19", goodbye_fade=True,
+            pages=["oil", "consumption"],
+        ), verify=True)
+        self.assertTrue(res_lh["selfcheck"]["ok"])
+        self.assertIn("E 1.2", res_lh["selfcheck"]["lcd_samples"])
+
+        # 5) 3D-WebGL-Payload fuer fis_unten, fis_oben und fis_klein
+        for zone, key_check in (
+            ("fis_unten", lambda p: p["fis"]["gear"]["text"] == "ÖL  94°C"),
+            ("fis_oben", lambda p: p["fis"]["top"][0] == "ÖL  94°C"),
+            ("fis_klein", lambda p: p["fis"]["mid"]["tempText"] == "ÖL  94°C"),
+        ):
+            pay = tacho_3d.build_live_3d_payload(
+                info=info_u, steps=[1000.0, 740.0, 770.0, 1000.0],
+                dial_max=(3988.0, 1478.0, 1460.0, 3988.0),
+                ptr_pwm=200, scale_pwm=200, trip_lcd="123.4", outside_lcd="+18.5 degC",
+                ignition_on=True, headlights_on=False, gra_active=False, gra_kmh=120, kmh=60.0,
+                fis_text="ÖL  94°C", fis_active=True, fis_zone=zone,
+            )
+            self.assertTrue(key_check(pay), f"3D-Payload fehlgeschlagen fuer {zone}: {pay['fis']}")
+
+    def test_v36_features_bc_2line_lamp_sweep_gra_mfa_930n_and_gps_calc(self):
+        from a2ecu.cluster import vdo_a2, vdo_a2_patcher as vp
+        from a2ecu.gui import tacho_3d
+
+        # 1) GPS-W-Wert-Rechner & L/100 km im kleinen FIS (0x0027 Bit 0)
+        gps = vdo_a2.calc_w_wert_gps(3729, tacho_kmh=105.0, gps_kmh=100.0, z_alt=3674)
+        self.assertEqual(gps["w_neu"], 3915)
+        self.assertLess(gps["km_diff_pct"], -4.0)
+        self.assertTrue(gps["nur_zeiger_moeglich"])
+        gps_far = vdo_a2.calc_w_wert_gps(3729, tacho_kmh=120.0, gps_kmh=100.0, z_alt=3674)
+        self.assertFalse(gps_far["nur_zeiger_moeglich"])
+
+        raw = bytearray(self._make_dump(with_factory_patch=True))
+        raw[0x027] = 0x34
+        self.assertFalse(vdo_a2.get_kleines_fis_verbrauch(bytes(raw)))
+        raw_on = vdo_a2.set_kleines_fis_verbrauch(bytes(raw), True)
+        self.assertTrue(vdo_a2.get_kleines_fis_verbrauch(raw_on))
+        self.assertEqual(raw_on[0x027], 0x35)
+
+        # 2) 2-zeilige Bordcomputer-Seiten (Wischerhebel $023B) auf 931 B D04, 930 N D06 & 900 M D06 (+ L/100 km)
+        raw_931b = self._make_dump(with_factory_patch=True)
+        r_bc = vp.build_custom_patch(raw_931b, vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_bc", bc_pages=[("oil", "coolant"), ("boost", "load")],
+        ), verify=True)
+        self.assertEqual(r_bc["selfcheck"]["fis_samples"], [(" ÖL   94°C", "KÜHL  88°C"), ("LD 0.6 BAR", "LAST  42 %")])
+
+        raw_930n = bytearray(raw_931b)
+        raw_930n[0x718:0x725] = b"8Z0930N W1D06"
+        raw_930n[0x32A:0x32A + 26] = vdo_a2.FACTORY_PATCH_1_930N
+        self.assertEqual(vdo_a2.detect_fis_variant(bytes(raw_930n)), "930n_d06")
+        r_930n = vp.build_custom_patch(bytes(raw_930n), vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_bc", bc_pages=[("oil", "coolant"), ("tank", "outside"), ("oil", "load")],
+        ), verify=True)
+        self.assertEqual(len(r_930n["selfcheck"]["fis_samples"]), 3)
+
+        raw_900m = bytearray(raw_931b)
+        raw_900m[0x718:0x725] = b"8Z0900M W1D06"
+        raw_900m[0x027] = 0x35
+        self.assertEqual(vdo_a2.detect_fis_variant(bytes(raw_900m)), "900m_d06")
+        r_900m = vp.build_custom_patch(bytes(raw_900m), vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_bc", bc_pages=[("oil", "coolant"), ("boost", "load")],
+        ), verify=True)
+        self.assertEqual(len(r_900m["selfcheck"]["fis_samples"]), 2)
+
+        # 3) Kontrollleuchten beim Sweep (IPC ch=2 cmd=0x0F [0x95, 0xFF, 0xFF]) + Pause + GRA Original-FIS MFA ($0C8C/$0C87)
+        r_sw = vp.build_custom_patch(raw_931b, vp.PatchConfig(
+            staging_mode="kanal19", kanal19_start=3, sweep_pause_ms=500, sweep_lamps=True,
+            light_mode="kanal19", goodbye_fade=True, gra_display="fis_mfa",
+        ), verify=True)
+        self.assertTrue(r_sw["selfcheck"]["ok"])
+
+        # 4) 3D-WebGL-Payload fuer 2-Zeilen-BC, GRA-MFA und Lampen-Sweep
+        info = vdo_a2.analyze(raw_931b)
+        pay = tacho_3d.build_live_3d_payload(
+            info=info, steps=[2000.0, 740.0, 770.0, 2000.0],
+            dial_max=(3988.0, 1478.0, 1460.0, 3988.0),
+            ptr_pwm=254, scale_pwm=254, trip_lcd="123.4", outside_lcd="+18.5 degC",
+            ignition_on=True, headlights_on=False, gra_active=True, gra_kmh=120, kmh=100.0,
+            fis_active=True, fis_zone="fis_bc", fis_bc_top=" ÖL   94°C", fis_bc_bot="KÜHL  88°C",
+            mfa_gra_kmh=120, sweep_lamps_on=True,
+        )
+        self.assertEqual(pay["fis"]["mid"]["bcLines"], ["ÖL   94°C", "KÜHL  88°C"])
+        self.assertEqual(pay["fis"]["mid"]["value"], "120")
+        self.assertTrue(pay["lamps"]["abs"] and pay["lamps"]["esp"] and pay["lamps"]["airbag"])
+
+    def test_fis_big_font_bar_graph_and_boot_text(self):
+        from a2ecu.cluster import vdo_a2_patcher as vp
+        raw = self._make_dump(with_factory_patch=True)
+
+        # 1) 11-px-Grossschrift (~G1, B4:$C940) + 8-Segment-Live-Balken (~G3, B4:$CF40)
+        r_oil = vp.build_custom_patch(raw, vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_bc", bc_pages=[("oil_big", "bar_oil")],
+        ), verify=True)
+        self.assertTrue(r_oil["selfcheck"]["ok"])
+        self.assertEqual(r_oil["selfcheck"]["lcd_samples"], ["94°C / ████▁▁▁▁"])
+
+        r_bst = vp.build_custom_patch(raw, vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_bc", bc_pages=[("boost_big", "bar_boost")],
+        ), verify=True)
+        self.assertTrue(r_bst["selfcheck"]["ok"])
+        self.assertEqual(r_bst["selfcheck"]["lcd_samples"], ["0.6 / ███▁▁▁▁▁"])
+
+        r_spd = vp.build_custom_patch(raw, vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_bc", bc_pages=[("speed_big", "bar_rpm")],
+        ), verify=True)
+        self.assertTrue(r_spd["selfcheck"]["ok"])
+        self.assertEqual(r_spd["selfcheck"]["lcd_samples"], ["105 km/h / █████▁▁▁"])
+
+        # 2) FIS-Begruessungstext (2-zeilig bei fis_bc + einzeilig bei fis_unten)
+        r_bt2 = vp.build_custom_patch(raw, vp.PatchConfig(
+            staging_mode="aus", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_bc", bc_pages=[("oil", "coolant")],
+            fis_boot_text="AUDI A2|1.4 TDI", fis_boot_sec=2,
+        ), verify=True)
+        self.assertTrue(r_bt2["selfcheck"]["ok"])
+        self.assertEqual(r_bt2["selfcheck"]["lcd_samples"], ["ÖL   94°C / KÜHL  88°C"])
+
+        r_bt1 = vp.build_custom_patch(raw, vp.PatchConfig(
+            staging_mode="2z", light_mode="aus", goodbye_fade=False,
+            fis_target="fis_unten", pages=["oil", "coolant"],
+            fis_boot_text="AUDI A2", fis_boot_sec=2,
+        ), verify=True)
+        self.assertTrue(r_bt1["selfcheck"]["ok"])
+        self.assertIn("ÖL  94°C", r_bt1["selfcheck"]["fis_samples"])
 
 
 if __name__ == "__main__":
