@@ -12,6 +12,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from a2ecu import __version__, pfade, profiles, sprache, umgebung
+from a2ecu.gui import icons, theme
 from a2ecu.gui.common import (
     ConfirmWordDialog, EnvDialog, MONO, ask_open, ask_save, cs_text, mb,
     uebersetze, werkstatt_root, zeilen_zerlegen,
@@ -31,8 +32,14 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f"A2 ECU Tool {__version__}")
-        self.geometry("1260x860")
-        self.minsize(1060, 720)
+        self.ui_prefs = theme.load_ui_prefs()
+        self.theme_mode = self.ui_prefs["theme"]
+        self.zoom_pct = self.ui_prefs["zoom"]
+        self.log_open = self.ui_prefs["log_open"]
+        self.icons = icons.IconBank(self)
+        self.palette = theme.PALETTES[self.theme_mode]
+        self.geometry("1320x880")
+        self.minsize(920, 620)
         self.proc = None
         self.on_done = None
         self.q = queue.Queue()
@@ -46,36 +53,70 @@ class App(tk.Tk):
 
     # ------------------------------------------------------------------ Aufbau
     def _build(self):
-        st = ttk.Style(self)
-        st.configure("Warn.TLabel", foreground="#b36b00")
-        st.configure("Danger.TLabel", foreground="#b00020")
-        st.configure("Hint.TLabel", foreground="#555555")
-        from tkinter import font as tkfont
-        basis = tkfont.nametofont("TkDefaultFont").actual()
-        st.configure("Head.TLabel", font=(basis["family"], basis["size"], "bold"))
-        st.configure("Danger.TLabelframe.Label", foreground="#b00020")
+        self.icons.clear()
+        self.palette = theme.apply_theme(self, mode=self.theme_mode, zoom=self.zoom_pct)
+        pal = self.palette
+        ipx = pal["icon_px"]
+        mono_font = (pal["mono_family"], pal["mono_size"])
 
-        # Kopfzeile: Steuergeraet, Port, Verbindung, Sprache, Umgebung
-        top = ttk.Frame(self, padding=(8, 8, 8, 4))
-        top.pack(fill="x")
-        ttk.Label(top, text="Steuergeraet", style="Head.TLabel").pack(side="left")
+        try:
+            self.iconphoto(True, self.icons.brand_badge(32, accent=pal["accent"], fg=pal["accent_fg"]))
+        except tk.TclError:
+            pass
+
+        # --- 1) Moderne Kopfzeile (Brand, Steuergeraet, Port, Verbindung, Zoom, Theme, Sprache) ---
+        hdr = ttk.Frame(self, style="Header.TFrame", padding=(12, 8))
+        hdr.pack(fill="x")
+
+        brand_f = ttk.Frame(hdr, style="Header.TFrame")
+        brand_f.pack(side="left", padx=(0, 14))
+        b_ic = self.icons.brand_badge(max(24, int(round(28 * pal["scale"]))), accent=pal["accent"], fg=pal["accent_fg"])
+        bl = ttk.Label(brand_f, image=b_ic, style="Header.TLabel")
+        bl._img = b_ic
+        bl.pack(side="left", padx=(0, 8))
+        bt = ttk.Frame(brand_f, style="Header.TFrame")
+        bt.pack(side="left")
+        ttk.Label(bt, text="A2 ECU Tool", style="Brand.TLabel").pack(anchor="w")
+        ttk.Label(bt, text=f"v{__version__}  |  Audi A2 8Z", style="BrandSub.TLabel").pack(anchor="w")
+
+        ttk.Separator(hdr, orient="vertical").pack(side="left", fill="y", padx=(0, 12))
+
+        ic_cpu = self.icons.get("cpu", size=ipx, color=pal["fg_sub"])
+        l_dev = ttk.Label(hdr, text=" Steuergeraet", image=ic_cpu, compound="left", style="Header.TLabel")
+        l_dev._img = ic_cpu
+        l_dev.pack(side="left")
         self.dev = tk.StringVar()
-        self.dev_cb = ttk.Combobox(top, textvariable=self.dev, state="readonly", width=26)
-        self.dev_cb.pack(side="left", padx=(6, 2))
+        self.dev_cb = ttk.Combobox(hdr, textvariable=self.dev, state="readonly", width=24)
+        self.dev_cb.pack(side="left", padx=(6, 4))
         self.dev_cb.bind("<<ComboboxSelected>>", lambda e: self.load_device())
-        ttk.Button(top, text="Neu ...", width=6, command=self.new_device).pack(side="left")
-        ttk.Separator(top, orient="vertical").pack(side="left", fill="y", padx=10)
-        ttk.Label(top, text="Port", style="Head.TLabel").pack(side="left")
+        ic_plus = self.icons.get("plus", size=ipx - 2, color=pal["fg"])
+        b_new_dev = ttk.Button(hdr, text=" Neu", image=ic_plus, compound="left", style="Header.TButton",
+                               command=self.new_device)
+        b_new_dev._img = ic_plus
+        b_new_dev.pack(side="left")
+
+        ttk.Separator(hdr, orient="vertical").pack(side="left", fill="y", padx=10)
+
+        ic_plug = self.icons.get("plug", size=ipx, color=pal["fg_sub"])
+        l_port = ttk.Label(hdr, text=" Port", image=ic_plug, compound="left", style="Header.TLabel")
+        l_port._img = ic_plug
+        l_port.pack(side="left")
         self.port = tk.StringVar()
-        self.port_cb = ttk.Combobox(top, textvariable=self.port, width=22)
-        self.port_cb.pack(side="left", padx=(6, 2))
+        self.port_cb = ttk.Combobox(hdr, textvariable=self.port, width=16)
+        self.port_cb.pack(side="left", padx=(6, 4))
         self.port.trace_add("write", lambda *a: self.update_buttons())
-        ttk.Button(top, text="Neu pruefen", command=self.refresh_env).pack(side="left")
+        ic_ref = self.icons.get("refresh-cw", size=ipx - 2, color=pal["fg"])
+        b_ref = ttk.Button(hdr, text="", image=ic_ref, style="Header.TButton", command=self.refresh_env)
+        b_ref._img = ic_ref
+        b_ref.pack(side="left")
 
         self.addr = tk.BooleanVar()
         self.verbose = tk.BooleanVar()
-        mbtn = ttk.Menubutton(top, text="Verbindung")
-        m = tk.Menu(mbtn, tearoff=False)
+        ic_sl = self.icons.get("sliders", size=ipx - 2, color=pal["fg"])
+        mbtn = ttk.Menubutton(hdr, text=" Verbindung", image=ic_sl, compound="left")
+        mbtn._img = ic_sl
+        m = tk.Menu(mbtn, tearoff=False, bg=pal["surface"], fg=pal["fg"],
+                    activebackground=pal["accent"], activeforeground=pal["accent_fg"])
         m.add_checkbutton(label="KWP-Header mit Adressen (0x10/0xF1)", variable=self.addr)
         m.add_checkbutton(label="jedes Byte protokollieren (-v)", variable=self.verbose)
         m.add_separator()
@@ -84,85 +125,213 @@ class App(tk.Tk):
         for b in ("10400", "9800", "9600", "4800"):
             m.add_radiobutton(label=f"K-Line-Baudrate: {b}", value=b, variable=self.kbaud)
         mbtn["menu"] = m
-        mbtn.pack(side="left", padx=6)
+        mbtn.pack(side="left", padx=(6, 0))
 
-        self.env_btn = ttk.Button(top, text="Umgebung ...", command=lambda: EnvDialog(self, self.env))
+        # Rechte Seite der Kopfzeile: Umgebung, Sprache, Zoom, Dark/Light-Toggle
+        ic_sh = self.icons.get("shield-check", size=ipx - 2, color=pal["fg"])
+        self.env_btn = ttk.Button(hdr, text=" Umgebung", image=ic_sh, compound="left",
+                                  style="Header.TButton", command=lambda: EnvDialog(self, self.env))
+        self.env_btn._img = ic_sh
         self.env_btn.pack(side="right")
+
         self.lang = tk.StringVar(value=sprache.SPRACHEN[sprache.aktuell()])
-        lc = ttk.Combobox(top, textvariable=self.lang, values=list(sprache.SPRACHEN.values()),
-                          state="readonly", width=9)
-        lc.pack(side="right", padx=(0, 8))
+        lc = ttk.Combobox(hdr, textvariable=self.lang, values=list(sprache.SPRACHEN.values()),
+                          state="readonly", width=8)
+        lc.pack(side="right", padx=(0, 6))
         lc.bind("<<ComboboxSelected>>", lambda e: self.sprache_wechseln())
-        self.env_lbl = ttk.Label(top, text="")
-        self.env_lbl.pack(side="right", padx=6)
 
-        # Statuszeile des gewaehlten Steuergeraets
-        info = ttk.Frame(self, padding=(8, 0, 8, 4))
+        # Dark / Light Umschalter
+        th_ic_name = "sun" if self.theme_mode == "dark" else "moon"
+        ic_th = self.icons.get(th_ic_name, size=ipx - 1, color=pal["warn"] if self.theme_mode == "dark" else pal["fg"])
+        self.b_theme = ttk.Button(
+            hdr, text=(" Hell" if self.theme_mode == "dark" else " Dunkel"),
+            image=ic_th, compound="left", style="Header.TButton", command=self.toggle_theme,
+        )
+        self.b_theme._img = ic_th
+        self.b_theme.pack(side="right", padx=(0, 6))
+
+        # Live UI-Zoom (Skalierung 85%..130%)
+        self.zoom_var = tk.StringVar(value=f"{self.zoom_pct}%")
+        zc = ttk.Combobox(hdr, textvariable=self.zoom_var, state="readonly", width=5,
+                          values=[f"{z}%" for z in theme.ZOOM_LEVELS])
+        zc.pack(side="right", padx=(0, 6))
+        zc.bind("<<ComboboxSelected>>", lambda e: self.change_zoom())
+        ic_zm = self.icons.get("zoom-in", size=ipx - 2, color=pal["fg_sub"])
+        lz = ttk.Label(hdr, image=ic_zm, style="Header.TLabel")
+        lz._img = ic_zm
+        lz.pack(side="right", padx=(0, 2))
+
+        self.env_lbl = ttk.Label(hdr, text="", style="Badge.TLabel")
+        self.env_lbl.pack(side="right", padx=(0, 8))
+
+        tk.Frame(self, bg=pal["border"], height=1).pack(fill="x")
+
+        # --- 2) Kompakte ECU-Statusleiste ---
+        info = ttk.Frame(self, style="StatusBar.TFrame", padding=(14, 5))
         info.pack(fill="x")
-        self.dev_info = ttk.Label(info, text="", style="Hint.TLabel", wraplength=1220, justify="left")
-        self.dev_info.pack(anchor="w")
-        self.exp_banner = ttk.Label(info, text="", style="Warn.TLabel", wraplength=1220, justify="left")
-        line = ttk.Frame(info)
-        line.pack(fill="x")
-        self.rw_info = ttk.Label(line, text="")
+        self.dev_info = ttk.Label(info, text="", style="Card.Hint.TLabel", justify="left")
+        self.dev_info.pack(anchor="w", fill="x")
+        self.exp_banner = ttk.Label(info, text="", style="Card.Warn.TLabel", justify="left")
+        line = ttk.Frame(info, style="Surface.TFrame")
+        line.pack(fill="x", pady=(2, 0))
+        self.rw_info = ttk.Label(line, text="", style="Surface.TLabel")
         self.rw_info.pack(side="left")
-        ttk.Label(line, text="   |   ").pack(side="left")
-        self.ecu_info = ttk.Label(line, text="")
+        ttk.Label(line, text="   |   ", style="Card.Hint.TLabel").pack(side="left")
+        self.ecu_info = ttk.Label(line, text="", style="Surface.TLabel")
         self.ecu_info.pack(side="left")
-        self.reason = ttk.Label(info, text="", style="Warn.TLabel", wraplength=1220, justify="left")
-        self.reason.pack(anchor="w")
+        self.reason = ttk.Label(info, text="", style="Card.Warn.TLabel", justify="left")
+        self.reason.pack(anchor="w", fill="x")
 
-        # Hauptbereich: 4 klare Reiter + Protokollausgabe unten
-        pw = ttk.PanedWindow(self, orient="vertical")
-        pw.pack(fill="both", expand=True, padx=8, pady=(0, 8))
-        self.nb = ttk.Notebook(pw)
-        pw.add(self.nb, weight=3)
+        tk.Frame(self, bg=pal["border_soft"], height=1).pack(fill="x")
 
-        def tab(title):
-            f = ttk.Frame(self.nb, padding=10)
-            self.nb.add(f, text=f"  {title}  ")
-            return f
+        # --- 3) Hauptbereich: Vertikale Icon-Sidebar + Scroll-Inhalte + einklappbares Log-Panel ---
+        self.main_pw = ttk.PanedWindow(self, orient="vertical")
+        self.main_pw.pack(fill="both", expand=True)
 
-        build_diagnose_tab(self, tab("Diagnose"))
-        build_sichern_tab(self, tab("Lesen & Sichern"))
-        build_flashen_tab(self, tab("Staende & Flashen"))
-        build_werkzeuge_tab(self, tab("Werkzeuge (SGO / Pruefsummen / EEPROM)"))
-        build_anlernen_tab(self, tab("WFS3 Anlernen"))
-        build_tacho_tab(self, tab("VDO Tacho (93C86)"))
+        nav_host = ttk.Frame(self.main_pw)
+        self.main_pw.add(nav_host, weight=4)
+        self.nb = theme.SidebarNav(nav_host, self.icons, pal)
 
-        # Ausgabe & Fortschritt
-        lower = ttk.Frame(pw)
-        pw.add(lower, weight=2)
-        lt = ttk.Frame(lower)
-        lt.pack(fill="x", pady=(4, 0))
-        ttk.Label(lt, text="Ausgabe", style="Head.TLabel").pack(side="left")
-        self.b_stop = ttk.Button(lt, text="Abbrechen", command=self.stop, state="disabled")
+        build_diagnose_tab(self, self.nb.add_page("Diagnose", "OBD & KWP1281-Service", "activity"))
+        build_sichern_tab(self, self.nb.add_page("Lesen & Sichern", "Flash, EEPROM & Bootmode", "download"))
+        build_flashen_tab(self, self.nb.add_page("Staende & Flashen", "Werkstattweg & Experten", "zap"))
+        build_werkzeuge_tab(self, self.nb.add_page("Werkzeuge", "SGO, Pruefsummen & Hex", "wrench"))
+        build_anlernen_tab(self, self.nb.add_page("WFS3 Anlernen", "Kanal 50, PIN & Basis", "key-round"))
+        build_tacho_tab(self, self.nb.add_page("VDO Tacho", "93C86, Baukasten & 3D", "gauge"))
+
+        # Alle Karten-Hintergruende sauber auf Surface abstimmen
+        for it in self.nb.items:
+            theme.sync_card_backgrounds(it["inner"], pal)
+
+        # --- 4) Einklappbare Protokoll- & Fortschrittsleiste unten ---
+        tk.Frame(self, bg=pal["border_soft"], height=1).pack(fill="x")
+        lt = ttk.Frame(self, style="Header.TFrame", padding=(10, 5))
+        lt.pack(side="bottom", fill="x")
+        ic_trm = self.icons.get("terminal", size=ipx - 1, color=pal["accent"])
+        l_out = ttk.Label(lt, text=" Protokoll", image=ic_trm, compound="left", style="Header.TLabel")
+        l_out._img = ic_trm
+        l_out.pack(side="left")
+
+        self.pbar = ttk.Progressbar(lt, orient="horizontal", mode="determinate", maximum=100, length=200)
+        self.pbar.pack(side="left", padx=(14, 8))
+        self.plabel = ttk.Label(lt, text="", style="HeaderMuted.TLabel", anchor="w")
+        self.plabel.pack(side="left", fill="x", expand=True)
+
+        self.b_stop = ttk.Button(lt, text="Abbrechen", style="Danger.TButton", command=self.stop, state="disabled")
         self.b_stop.pack(side="right")
-        ttk.Button(lt, text="Leeren", command=lambda: self.out.delete("1.0", "end")).pack(side="right", padx=4)
-        pf = ttk.Frame(lower)
-        pf.pack(fill="x", pady=(2, 2))
-        self.pbar = ttk.Progressbar(pf, orient="horizontal", mode="determinate", maximum=100)
-        self.pbar.pack(side="left", fill="x", expand=True)
-        self.plabel = ttk.Label(pf, text="", width=54, anchor="w")
-        self.plabel.pack(side="left", padx=6)
-        body = ttk.PanedWindow(lower, orient="horizontal")
-        body.pack(fill="both", expand=True)
-        self.plist = tk.Listbox(body, width=42, height=9, font=MONO, activestyle="none")
-        body.add(self.plist, weight=1)
-        of2 = ttk.Frame(body)
-        body.add(of2, weight=3)
-        self.out = tk.Text(of2, height=11, font=MONO, wrap="none")
+        ic_clr = self.icons.get("trash-2", size=ipx - 3, color=pal["fg_sub"])
+        b_clr_log = ttk.Button(lt, text=" Leeren", image=ic_clr, compound="left", style="Header.TButton",
+                               command=lambda: self.out.delete("1.0", "end"))
+        b_clr_log._img = ic_clr
+        b_clr_log.pack(side="right", padx=(0, 6))
+        self.b_log_toggle = ttk.Button(lt, text="", style="Header.TButton", command=self.toggle_log_panel)
+        self.b_log_toggle.pack(side="right", padx=(0, 6))
+
+        self.log_body = ttk.PanedWindow(self.main_pw, orient="horizontal")
+        self.plist = tk.Listbox(
+            self.log_body, width=36, height=7, font=mono_font, activestyle="none",
+            bg=pal["term_bg"], fg=pal["term_fg"], selectbackground=pal["select_bg"],
+            selectforeground=pal["select_fg"], highlightthickness=1, highlightbackground=pal["border"], bd=0,
+        )
+        self.log_body.add(self.plist, weight=1)
+        of2 = ttk.Frame(self.log_body)
+        self.log_body.add(of2, weight=3)
+        self.out = tk.Text(
+            of2, height=8, font=mono_font, wrap="none",
+            bg=pal["term_bg"], fg=pal["term_fg"], insertbackground=pal["fg"],
+            selectbackground=pal["select_bg"], selectforeground=pal["select_fg"],
+            highlightthickness=1, highlightbackground=pal["border"], bd=0, padx=6, pady=4,
+        )
         ys = ttk.Scrollbar(of2, orient="vertical", command=self.out.yview)
-        self.out.configure(yscrollcommand=ys.set)
+        xs = ttk.Scrollbar(of2, orient="horizontal", command=self.out.xview)
+        self.out.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
         ys.pack(side="right", fill="y")
+        xs.pack(side="bottom", fill="x")
         self.out.pack(fill="both", expand=True)
+
         self.plan_n = self.plan_cur = 0
         self.plan_gesamt = False
-        self.out.tag_configure("err", foreground="red")
-        self.out.tag_configure("ok", foreground="green")
-        self.out.tag_configure("warn", foreground="#b36b00")
-        self.out.tag_configure("cmd", foreground="gray")
+        self.out.tag_configure("err", foreground=pal["danger"])
+        self.out.tag_configure("ok", foreground=pal["ok"])
+        self.out.tag_configure("warn", foreground=pal["warn"])
+        self.out.tag_configure("cmd", foreground=pal["info"])
+        self._apply_log_visibility()
         uebersetze(self)
+
+    def _apply_log_visibility(self):
+        pal = self.palette
+        ipx = pal["icon_px"]
+        panes = [str(p) for p in self.main_pw.panes()]
+        if self.log_open:
+            if str(self.log_body) not in panes:
+                self.main_pw.add(self.log_body, weight=1)
+            ic = self.icons.get("chevron-down", size=ipx - 3, color=pal["fg_sub"])
+            self.b_log_toggle.configure(text=" Einklappen", image=ic, compound="left")
+            self.b_log_toggle._img = ic
+        else:
+            if str(self.log_body) in panes:
+                self.main_pw.forget(self.log_body)
+            ic = self.icons.get("chevron-up", size=ipx - 3, color=pal["fg_sub"])
+            self.b_log_toggle.configure(text=" Log anzeigen", image=ic, compound="left")
+            self.b_log_toggle._img = ic
+
+    def toggle_log_panel(self):
+        self.log_open = not self.log_open
+        self.ui_prefs["log_open"] = self.log_open
+        theme.save_ui_prefs(self.ui_prefs)
+        self._apply_log_visibility()
+
+    def _rebuild_ui(self):
+        if self.proc:
+            mb.showwarning("Laeuft noch", "Bitte erst warten, bis die laufende Aktion fertig ist.", parent=self)
+            return False
+        merk = dict(
+            dev=self.dev.get(), port=self.port.get(), addr=self.addr.get(), verbose=self.verbose.get(),
+            kbaud=self.kbaud.get(), modus=self.modus.get(), tab=self.nb.index("current"),
+            log=self.out.get("1.0", "end-1c"),
+            ki_path=getattr(self, "ki_path", ""),
+            ki_orig=getattr(self, "ki_orig", None),
+            ki_data=getattr(self, "ki_data", None),
+            ki_3d_bridge=getattr(self, "ki_3d_bridge", None),
+        )
+        for w in list(self.winfo_children()):
+            w.destroy()
+        self._build()
+        for k in ("dev", "port", "addr", "verbose", "kbaud", "modus"):
+            getattr(self, k).set(merk[k])
+        if merk["log"]:
+            self.out.insert("end", merk["log"])
+            self.out.see("end")
+        if merk["ki_orig"] is not None:
+            from a2ecu.gui import tab_tacho
+            self.ki_path = merk["ki_path"]
+            self.ki_orig = merk["ki_orig"]
+            self.ki_data = merk["ki_data"]
+            self.ki_3d_bridge = merk["ki_3d_bridge"]
+            tab_tacho._sync_staging_variant_ui(self)
+            tab_tacho._update_ki_state(self)
+        self.refresh_env()
+        self.refresh_devices()
+        self.nb.select(merk["tab"])
+        return True
+
+    def toggle_theme(self):
+        self.theme_mode = "light" if self.theme_mode == "dark" else "dark"
+        self.ui_prefs["theme"] = self.theme_mode
+        theme.save_ui_prefs(self.ui_prefs)
+        self._rebuild_ui()
+
+    def change_zoom(self):
+        try:
+            z = int(self.zoom_var.get().replace("%", "").strip())
+        except ValueError:
+            return
+        if z == self.zoom_pct or z not in theme.ZOOM_LEVELS:
+            return
+        self.zoom_pct = z
+        self.ui_prefs["zoom"] = z
+        theme.save_ui_prefs(self.ui_prefs)
+        self._rebuild_ui()
 
     def sprache_wechseln(self):
         neu = {v: k for k, v in sprache.SPRACHEN.items()}[self.lang.get()]
@@ -172,19 +341,8 @@ class App(tk.Tk):
             mb.showwarning("Laeuft noch", "Es laeuft bereits eine Aktion.", parent=self)
             self.lang.set(sprache.SPRACHEN[sprache.aktuell()])
             return
-        merk = dict(dev=self.dev.get(), port=self.port.get(), addr=self.addr.get(), verbose=self.verbose.get(),
-                    kbaud=self.kbaud.get(), modus=self.modus.get(), tab=self.nb.index("current"),
-                    log=self.out.get("1.0", "end-1c"))
         sprache.setzen(neu)
-        for w in list(self.winfo_children()):
-            w.destroy()
-        self._build()
-        for k in ("dev", "port", "addr", "verbose", "kbaud", "modus"):
-            getattr(self, k).set(merk[k])
-        self.out.insert("end", merk["log"])
-        self.refresh_env()
-        self.refresh_devices()
-        self.nb.select(merk["tab"])
+        self._rebuild_ui()
 
     # ------------------------------------------------------------------ Dynamische Sichtbarkeit
     def _apply_capabilities(self):
@@ -250,8 +408,9 @@ class App(tk.Tk):
     def refresh_env(self):
         self.env = umgebung.pruefen(pfade.APP_DIR)
         f, w = umgebung.zusammenfassung(self.env)
-        self.env_lbl.config(text=f"{f} fehlt, {w} Warnung(en)" if f or w else "alles vorhanden",
-                            foreground="red" if f else "#b36b00" if w else "green")
+        pal = self.palette
+        self.env_lbl.config(text=f"{f} fehlt, {w} Warnung(en)" if f or w else "System bereit",
+                            foreground=pal["danger"] if f else pal["warn"] if w else pal["ok"])
         ports = [d for d, _ in umgebung.serial_ports()]
         self.port_cb["values"] = ports
         if ports and not self.port.get():
@@ -302,12 +461,13 @@ class App(tk.Tk):
         self.rw_ok = ok
         fl, ee = self.g.backup_status()
         backup = "Backup: Flash " + (fl["id"] if fl else "fehlt") + ", EEPROM " + (ee["id"] if ee else "fehlt")
+        pal = self.palette
         self.rw_info.config(text=("Rueckweg: " if ok else "KEIN Rueckweg: ") + txt + "   |   " + backup,
-                            foreground=("green" if fl and ee else "#b36b00") if ok else "red")
+                            foreground=(pal["ok"] if fl and ee else pal["warn"]) if ok else pal["danger"])
         im = self.g.meta.get("im_steuergeraet")
         unsure = im and str(im.get("stand", "")).startswith("UNSICHER")
         self.ecu_info.config(text=f"Im Steuergeraet: {im['stand']} (seit {im['seit']}, {im['methode']})" if im
-                             else "Im Steuergeraet: unbekannt", foreground="red" if unsure else "black")
+                             else "Im Steuergeraet: unbekannt", foreground=pal["danger"] if unsure else pal["fg"])
         for o in self.g.meta["originale"]:
             self.orig.insert("", "end", iid=o["id"], values=(o["art"], o["groesse"], o["sha256"][:16], f"{o['id']}  {o['datei']}"))
         for s in self.g.staende():

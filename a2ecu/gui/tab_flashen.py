@@ -2,7 +2,7 @@
 import tkinter as tk
 from tkinter import ttk
 
-from a2ecu.gui.common import BOOT_HINWEIS, zeile
+from a2ecu.gui.common import BOOT_HINWEIS, btn_icon, zeile
 
 
 def build_flashen_tab(app, parent):
@@ -37,6 +37,7 @@ def build_flashen_tab(app, parent):
     app.sel_info.grid(row=0, column=0, columnspan=6, sticky="w", pady=(0, 4))
     app.b_dry = ttk.Button(fl, text="Trockenlauf", command=lambda: app.obd_flash(dry=True))
     app.b_flash = ttk.Button(fl, text="Gewaehlten Stand flashen ...", command=app.obd_flash)
+    btn_icon(app, app.b_flash, "zap", accent=True)
     app.b_sgofile = ttk.Button(fl, text="SGO-Datei flashen ...", command=app.obd_flash_file)
     app.b_back = ttk.Button(fl, text="Original zurueck ...", command=app.obd_back)
     app.b_dry.grid(row=1, column=0, sticky="w")

@@ -86,7 +86,7 @@ on the selected ECU profile.
 | **Flash** | Create versions (patches, ranges, complete file), fix checksums into a new version, build SGO (built-in templates for MED7, 4MV & ME7), dry run, flash via OBD (version or SGO file), restore original. Guided **K-Line EEPROM writing without opening** for **4MV** (8 KB helper), **MED7.5.11** (C167 3-sector helper) and **ME7.1.1 ST10** (`[EXPERIMENTAL]`, 2-sector helper) with countdown timer and emergency restore. Plus 4MV Expert+ Sector 0 bootloader, MED7 Expert BIN/chip-erase, and boot mode writing. |
 | **Tools** | Offline standalone tools (no ECU needed): **SGO ↔ BIN** (unpack/build), **Checksums** (4MV, MED7.5.11, ME7, plus structure checks for EDC15/EDC16), and **EEPROM & Factory State (Virgin)** inspection/generation (4MV 95080, MED7 95040, ME7 95P08/95160 incl. WFS4a MAC/CS, EDC15 24C04, EDC16 95320). |
 | **Immo3 Adaptation** | Guided **KWP1281 Channel 50** adaptation for Virgin and donor ECUs (`4MV`, `MED7.5.11`, `EDC15P+`, `EDC15`, `ME7`), with optional offline vehicle basis EEPROM import (VDO cluster 93C86 or old ECU EEPROM) and dry-run simulator. |
-| **VDO Cluster (93C86)** | Offline Audi A2 `8Z0 920` (`D03–D06`, 2 KB) dump tool: read-only display of part number, VIN, Immo3-ID, Mode 4/6 status, PIN, 8-word mileage & `0x32A` patch slot; verified 1-click presets (Petrol/FSI ↔ Diesel RPM, 34 L old ↔ 34 L 1.2 TDI inv. ↔ 42 L new inv. fuel curve, 240/200/UK mph speedo, 60–120 °C coolant temp plateau ↔ linear); manual curve editors; **Live 4-Gauge Simulator & VDO-Editor Curve Plotter**; hardware-proven **SW7300 Staging Generator** (with **both** D04/D06 factory ROM patches preserved in `100/100 B` + custom 16-bit endpoint, or all 4 needles; auto-calibrated from each cluster's own VDO factory stepper calibration `0x118/0x19C/0x155/0x0E0`, custom duration & 65C02 self-check). Always saves a new `.bin` copy. |
+| **VDO Cluster (93C86)** | Offline Audi A2 `8Z0 920` (`D03–D06`, 2 KB; `931 B/G/D`, `930 N/P`, `900 M/N/T`) dump & patch suite: read-only display of part number, VIN, Immo3-ID, Mode 4/6 status, PIN, 8-word mileage & dual-block `0x32A–0x585` patch area; verified 1-click presets (Petrol/FSI ↔ Diesel RPM, 34 L old ↔ 34 L 1.2 TDI inv. ↔ 42 L new inv. fuel curve, 240/200/UK mph speedo, 60–120 °C coolant plateau ↔ linear); manual curve editors + **W-value / pointer K-value (`0x0B5–0x0C0`, auto `0x0B0` checksum) & GPS W-value calculator** + **radio-clock (`0x01D4` Bit 5)** + **small-FIS `L/100 km` (`0x0027` Bit 0)**; **Modular Dual-65C02 Patch Configurator** (`0x32A–0x585`, keeping **both** Block-1 FIS & Block-2 Main-MCU factory patches: VCDS Ch. 19 `0/1/2/3xxxx` staging with end pause & **IPC `0x0F` indicator-lamp sweep**, pointer/dial illumination + goodbye fade + warm-up dimmer + shift light, oil temp on coolant needle with `105 °C` safety net, **2-line custom FIS Bordcomputer pages** flipped via wiper stalk + **native 1-line FIS text** in bottom gear line / top radio field / small-FIS temp window via `obj 0x5B`, **GRA in original FIS MFA (`km/h`) or `SET`/`ON` (`CAN 0x288` Byte 4 `$1B4A × 1.28`)**, **fuel consumption `l/h` (`$4D/$4E`)**, CAN-Slot 11 IAT/Boost, plus read-only **FIS Coprocessor RPC Probe**); **Live Dual-65C02 4-Gauge + 2-LCD + FIS Simulator (with wiper stalk & lamp sweep) & 3D WebGL Cluster**. Full EEPROM/ROM/FIS reference in [docs/TECHNICAL.md](docs/TECHNICAL.md#audi-a2-vdo-sw7300-instrument-cluster--fis-coprocessor-micronas-cdc3207g). |
 
 Every action shows a step list with ✓/▶/✗, an overall progress bar and the full log. Every write must be
 confirmed by typing a word (`FLASHEN`, `EEPROM`, `EXPERTE`, …) – the words are the same in both languages.
@@ -125,7 +125,8 @@ The codebase is organized around decentralized ECU plugins and shared protocol m
 ```
 a2ecu/
   cluster/
-    vdo_a2.py        # Audi A2 VDO 93C86 (2 KB) cluster analyzer, presets, scale editor & SW7300 patch guard
+    vdo_a2.py        # Audi A2 VDO 93C86 (2 KB) cluster analyzer, presets, scale editor & SW7300 dual-block parser
+    vdo_a2_patcher.py # Modular 65C02 patch configurator (578 B Block-2), live 65C02 cluster emulator & FIS RPC probe
   ecu/
     base.py          # Profile (incl. experimental flag), Capabilities, AnlernConfig, EcuPlugin base class
     kwp.py           # Shared K-Line transport, KWP2000, Boot4MV --direkt & VAG KWP1281 service
@@ -137,7 +138,7 @@ a2ecu/
     edc15p/          # Bosch EDC15P+ A2 TDI [EXPERIMENTAL] (edc15p.py, edc15ee.py, edc15chk.py)
     edc15/           # Bosch EDC15V/VM+ [EXPERIMENTAL] (edc15.py)
     edc16/           # Bosch EDC16U1/U31/U34 [EXPERIMENTAL] (edc16.py, edc16ee.py, edc16chk.py)
-  gui/               # Capability-driven modular Tk/ttk UI (app.py, dialogs.py, tab_*.py)
+  gui/               # Modern Audi-Cockpit Tk/ttk UI (app.py, theme.py, icons.py, tab_*.py, tacho_sim.py, tacho_3d.py)
 ```
 
 ## Command line

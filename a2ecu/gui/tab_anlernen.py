@@ -10,7 +10,7 @@ import tkinter as tk
 from tkinter import ttk
 
 from a2ecu.ecu import anlernen as anl
-from a2ecu.gui.common import ask_open, mb
+from a2ecu.gui.common import ask_open, btn_icon, mb
 
 
 def build_anlernen_tab(app, parent):
@@ -106,8 +106,9 @@ def build_anlernen_tab(app, parent):
     app.b_anl_dry = ttk.Button(bar, text="Trockenlauf (Simulation)", width=22,
                                command=lambda: _run_anlernen(app, trocken=True))
     app.b_anl_dry.pack(side="left", padx=(8, 0))
-    app.b_anl_start = ttk.Button(bar, text="WFS3 Anlernen starten (Kanal 50) ...", width=32,
+    app.b_anl_start = ttk.Button(bar, text="WFS3 Anlernen starten (Kanal 50) ...",
                                  command=lambda: _run_anlernen(app, trocken=False))
+    btn_icon(app, app.b_anl_start, "key-round", accent=True)
     app.b_anl_start.pack(side="left", padx=(14, 0))
 
     ttk.Label(
